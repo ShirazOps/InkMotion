@@ -1,6 +1,8 @@
 using Microsoft.Graphics.Canvas.UI.Xaml;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Windows.Storage.Pickers;
+using WinRT.Interop;
 
 namespace InkMotion;
 
@@ -12,8 +14,8 @@ public sealed partial class MainWindow
         InkLipSync? sync = CurrentInkLayer.LipSync;
         InkLipSyncReadout.Text = sync is null ? "" : !sync.Enabled ? "Lip-sync preview is off. Use Lip-sync… to edit mouth drawings and cues." :
             InkLipSyncs.IsSourceCurrent(sync, new EditorProject { FrameRate = _frameRate, AudioTracks = _audioTracks.Select(track => track.Project).ToList() })
-                ? $"Lip-sync: {sync.Cues.Count} acoustic mouth cues. Review and correct them in Lip-sync…"
-                : "Lip-sync audio placement, trim, tempo or project frame rate changed. Animation is suspended; regenerate cues in Lip-sync…";
+                ? $"Lip-sync: {sync.Cues.Count} mouth cues. Review and correct them in Lip-sync…"
+                : "Lip-sync audio source, placement, trim, tempo or project frame rate changed. Animation is suspended; analyse or import cues again in Lip-sync…";
     }
 
     private async void LipSync_Click(object sender, RoutedEventArgs e)
@@ -24,13 +26,15 @@ public sealed partial class MainWindow
         var enabled = new CheckBox { Content = "Preview lip-sync (replaces this layer with its timed mouth drawing)", IsChecked = draft.Enabled };
         var message = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var panel = new StackPanel { Width = 520, Spacing = 8 };
-        panel.Children.Add(new TextBlock { Text = "On-device, model-free acoustic lip-sync drafts mouth openings and frication from the selected audio. It does not recognise phonemes or words. Review and correct cues; no models, weights or audio are downloaded or uploaded.", TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(new TextBlock { Text = "Draft mouth movements from audio or import externally aligned phonemes. InkMotion does not recognise phonemes or words in this dialog; both options work locally.", TextWrapping = TextWrapping.Wrap });
         panel.Children.Add(enabled);
         var tabs = new Pivot();
         var generatePanel = new StackPanel { Spacing = 8 };
+        var importPanel = new StackPanel { Spacing = 8 };
         var mouthsPanel = new StackPanel { Spacing = 8 };
         var cuesPanel = new StackPanel { Spacing = 8 };
         tabs.Items.Add(new PivotItem { Header = "Analyse audio", Content = generatePanel });
+        tabs.Items.Add(new PivotItem { Header = "Import phonemes", Content = importPanel });
         tabs.Items.Add(new PivotItem { Header = "Mouth drawings", Content = mouthsPanel });
         tabs.Items.Add(new PivotItem { Header = "Timed cues", Content = cuesPanel });
         panel.Children.Add(tabs); panel.Children.Add(message);
@@ -38,14 +42,18 @@ public sealed partial class MainWindow
         { Header = header, Value = value, Minimum = min, Maximum = max, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
         var audio = new ComboBox { Header = "Audio clip (uses its placement, source trim and tempo)", HorizontalAlignment = HorizontalAlignment.Stretch };
         foreach (AudioTrackRuntime track in _audioTracks.Where(track => track.HasSource))
-            audio.Items.Add(new ComboBoxItem { Content = $"{Path.GetFileName(track.Project.AudioPath)} · frame {track.Project.StartFrame}", Tag = track.Project });
+            audio.Items.Add(new ComboBoxItem { Content = $"{Path.GetFileName(track.Project.AudioPath)} · frame {track.Project.StartFrame}", Tag = track });
         audio.SelectedIndex = audio.Items.Count > 0 ? 0 : -1;
+        panel.Children.Insert(panel.Children.IndexOf(tabs), audio);
         var silence = Number("Silence threshold (dBFS)", -40, -80, -10);
         var generate = new Button { Content = "Analyse and replace timed cues", IsEnabled = audio.Items.Count > 0 };
         var cancel = new Button { Content = "Cancel analysis", IsEnabled = false };
-        generatePanel.Children.Add(audio); generatePanel.Children.Add(silence);
+        generatePanel.Children.Add(silence);
         generatePanel.Children.Add(generate); generatePanel.Children.Add(cancel);
         generatePanel.Children.Add(new TextBlock { Text = "Choose a dialogue clip with little background noise. Changes are frame-aligned, with two-frame smoothing except silence. Drawings are retained when regenerating. Audio edits suspend the old animation until it is regenerated. Several characters can use separate mouth layers and clips.", TextWrapping = TextWrapping.Wrap });
+        var import = new Button { Content = "Import TextGrid and replace timed cues", IsEnabled = audio.Items.Count > 0 };
+        importPanel.Children.Add(new TextBlock { Text = "Use a UTF-8 long-text TextGrid with one English ARPABET phones tier aligned to the original, untrimmed source audio. The import keeps your mouth drawings. Review the new cues before saving.", TextWrapping = TextWrapping.Wrap });
+        importPanel.Children.Add(import);
         var mouth = new ComboBox { Header = "Mouth drawing", ItemsSource = Enum.GetValues<InkViseme>(), SelectedIndex = 0 };
         var preview = new CanvasControl { Width = 400, Height = 120 };
         preview.Draw += (canvas, args) =>
@@ -126,17 +134,22 @@ public sealed partial class MainWindow
         };
         CancellationTokenSource? analysis = null;
         Task? analysisTask = null;
+        void SetBusy(bool busy)
+        {
+            audio.IsEnabled = !busy;
+            generate.IsEnabled = import.IsEnabled = !busy && audio.Items.Count > 0;
+            dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = !busy;
+        }
         async Task Analyse()
         {
-            if (audio.SelectedItem is not ComboBoxItem { Tag: AudioTrackProject source }) return;
-            AudioTrackProject snapshot = AudioClipEditing.Clone(source);
+            if (audio.SelectedItem is not ComboBoxItem { Tag: AudioTrackRuntime source }) return;
+            AudioTrackProject snapshot = AudioClipEditing.Clone(source.Project);
             double threshold = silence.Value;
             double frameRate = _frameRate;
             InkLipSync librarySnapshot = InkLipSyncs.Clone(draft);
             using var cancellation = new CancellationTokenSource();
             analysis = cancellation;
-            generate.IsEnabled = false; cancel.IsEnabled = true;
-            dialog.IsPrimaryButtonEnabled = false; dialog.IsSecondaryButtonEnabled = false;
+            SetBusy(true); cancel.IsEnabled = true;
             message.Text = "Analysing audio locally…";
             try
             {
@@ -151,11 +164,46 @@ public sealed partial class MainWindow
             { message.Text = $"Could not analyse lip-sync: {error.Message}"; }
             finally
             {
-                analysis = null; generate.IsEnabled = true; cancel.IsEnabled = false;
-                dialog.IsPrimaryButtonEnabled = true; dialog.IsSecondaryButtonEnabled = true;
+                analysis = null; cancel.IsEnabled = false; SetBusy(false);
             }
         }
+        async Task ImportPhonemes()
+        {
+            if (audio.SelectedItem is not ComboBoxItem { Tag: AudioTrackRuntime source }) return;
+            AudioTrackProject snapshot = AudioClipEditing.Clone(source.Project);
+            double sourceDuration = source.SourceDurationSeconds;
+            double frameRate = _frameRate;
+            InkLipSync librarySnapshot = InkLipSyncs.Clone(draft);
+            using var cancellation = new CancellationTokenSource();
+            analysis = cancellation;
+            SetBusy(true);
+            try
+            {
+                var picker = new FileOpenPicker();
+                picker.FileTypeFilter.Add(".textgrid");
+                InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+                var file = await picker.PickSingleFileAsync();
+                if (file is null) return;
+                cancellation.Token.ThrowIfCancellationRequested();
+                string path = file.Path;
+                message.Text = "Reading timed phonemes locally…";
+                var (result, unknown) = await Task.Run(() =>
+                    InkPhonemeImport.Import(path, snapshot, sourceDuration, frameRate, librarySnapshot, cancellation.Token));
+                cancellation.Token.ThrowIfCancellationRequested();
+                result.Mouths = draft.Mouths;
+                draft = result; enabled.IsChecked = true; RefreshCues();
+                string warning = unknown == 0 ? "" : $" Unknown labels in {unknown} interval(s) within the clip use Closed.";
+                message.Text = $"Imported {draft.Cues.Count} mouth cues.{warning} Review Timed cues before saving.";
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            { message.Text = "Import cancelled; previous cues are unchanged."; }
+            catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or
+                ArgumentException or System.Runtime.InteropServices.COMException)
+            { message.Text = $"Could not import phonemes: {error.Message}"; }
+            finally { analysis = null; SetBusy(false); }
+        }
         generate.Click += (_, _) => { if (analysisTask is not { IsCompleted: false }) analysisTask = Analyse(); };
+        import.Click += (_, _) => { if (analysisTask is not { IsCompleted: false }) analysisTask = ImportPhonemes(); };
         cancel.Click += (_, _) => analysis?.Cancel();
         dialog.Closing += (_, _) => analysis?.Cancel();
         dialog.PrimaryButtonClick += (_, args) =>
@@ -191,6 +239,6 @@ public sealed partial class MainWindow
         MarkEditChanged(); CommitEdit(); RenderCurrentInk(); RefreshTimeline();
         StatusText.Text = choice == ContentDialogResult.Secondary
             ? "Mouth loaded for editing. Draw, reopen Lip-sync and Capture the original cel drawing for this mouth."
-            : "Lip-sync saved. Acoustic cues are a draft; review them against the dialogue and correct the timed mouths.";
+            : "Lip-sync saved. Review the draft cues against the dialogue and correct the timed mouths.";
     }
 }
