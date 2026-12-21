@@ -128,18 +128,19 @@ public static class ExportPlanning
     public static bool HasInk(EditorProject project)
     {
         ArgumentNullException.ThrowIfNull(project);
-        return project.InkLayers.Any(layer => layer.IsVisible && layer.LipSync is { Enabled: true } sync &&
+        var visible = project.InkLayers.Where(InkGroupLayout.Resolve(project.InkLayerGroups).IsVisible).ToList();
+        return visible.Any(layer => layer.LipSync is { Enabled: true } sync &&
             InkLipSyncs.IsSourceCurrent(sync, project) && sync.Mouths.Values.Any(drawing => drawing.Any(stroke => stroke.Count > 0))) ||
             InkCompositeGraphs.HasProceduralContent(project.CompositeGraph) || project.Frames.Any(frame =>
             frame.TextOverlays.Any(overlay => !string.IsNullOrWhiteSpace(overlay.Text)) ||
-            project.InkLayers.Any(layer => layer.IsVisible && GetLayerStrokes(frame, layer.Id).Any(stroke => stroke.Count > 0)));
+            visible.Any(layer => GetLayerStrokes(frame, layer.Id).Any(stroke => stroke.Count > 0)));
     }
 
     public static double GetInkDurationSeconds(EditorProject project)
     {
         ArgumentNullException.ThrowIfNull(project);
         if (!HasInk(project)) return 0;
-        double mouthEnd = project.InkLayers.Where(layer => layer.IsVisible)
+        double mouthEnd = project.InkLayers.Where(InkGroupLayout.Resolve(project.InkLayerGroups).IsVisible)
             .Select(layer => layer.LipSync).OfType<InkLipSync>()
             .Where(sync => sync.Enabled && InkLipSyncs.IsSourceCurrent(sync, project))
             .Select(sync => sync.EndSeconds).DefaultIfEmpty(0).Max();

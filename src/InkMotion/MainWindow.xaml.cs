@@ -27,6 +27,7 @@ public sealed partial class MainWindow : Window
     private const string BaseInkLayerId = "ink-1";
     private readonly List<EditorFrame> _frames = [new()];
     private readonly List<InkLayerProject> _inkLayers = [new()];
+    private readonly List<InkLayerGroup> _inkLayerGroups = [];
     private readonly HashSet<int> _interpolatedFrameIndices = [];
     private readonly Stack<EditorProject> _undoHistory = [];
     private readonly Stack<EditorProject> _redoHistory = [];
@@ -49,6 +50,7 @@ public sealed partial class MainWindow : Window
     private uint _brushColour = 0xFFFFA500;
     private double _brushWidth = 4;
     private uint? _activePointerId;
+    private InkGroupPlacement _pointerGroup = InkGroupPlacement.Identity;
     private List<InkPoint>? _activeStroke;
     private EditorProject? _pendingEdit;
     private bool _pendingEditChanged;
@@ -147,12 +149,13 @@ public sealed partial class MainWindow : Window
         ObserveQuickStartAction(QuickStartAction.LayerAdded);
     }
 
-    private void RefreshInkLayers()
+    private void RefreshInkLayers(string? selectedGroupId = null)
     {
         _isRestoringProject = true;
         InkLayerSelector.ItemsSource = null;
         InkLayerSelector.ItemsSource = _inkLayers;
         InkLayerSelector.SelectedItem = _inkLayers.FirstOrDefault(layer => layer.Id == _activeInkLayerId);
+        RefreshInkLayerGroups(selectedGroupId ?? CurrentInkLayer.GroupId);
         UpdateInkLayerControls();
         _compositeGraphWindow?.Reload();
         _isRestoringProject = false;
@@ -191,6 +194,8 @@ public sealed partial class MainWindow : Window
         FinishActiveEdit();
         CancelInkTrackingSelection();
         _activeInkLayerId = layer.Id;
+        UpdateGroupMembership();
+        InkLayerGroupSelector.SelectedIndex = _inkGroupIds.IndexOf(layer.GroupId);
         UpdateInkLayerControls();
         RefreshTimeline();
         RenderCurrentInk();
@@ -533,7 +538,8 @@ public sealed partial class MainWindow : Window
         double seconds = _playheadFramePosition / _frameRate;
         var inkProject = new EditorProject { Frames = _frames, FrameRate = _frameRate,
             CharacterRig = _characterRig, AudioTracks = _audioTracks.Select(track => track.Project).ToList() };
-        if (_inkLayers.Any(layer => layer.IsVisible &&
+        var layout = InkGroupLayout.Resolve(_inkLayerGroups);
+        if (_inkLayers.Any(layer => layout.IsVisible(layer) &&
             InkObjectMotion.IsVisible(layer.ObjectTracking, seconds) &&
             InkObjectMotion.IsSourceCurrent(layer.ObjectTracking, _videoTracks) &&
             InkCharacterRigs.Strokes(inkProject, frameIndex, layer, seconds,
@@ -1947,6 +1953,19 @@ public sealed partial class MainWindow : Window
             $"{profile.Width} × {profile.Height} · {profile.FrameRate:0.###} fps · target {megabits:0.#} Mbps (~{megabits * 60 / 8:0} MB/min video)";
     }
 
+    private InkGroupPlacement CurrentGroupPlacement() =>
+        InkGroupLayout.Resolve(_inkLayerGroups, (float)InkSurface.ActualWidth, (float)InkSurface.ActualHeight)[CurrentInkLayer.GroupId];
+
+    private bool TryGetLayerPoint(InkGroupPlacement group, Point point, out Point local)
+    {
+        local = point;
+        if (group.IsVisible && group.Transform.IsIdentity) return true;
+        if (!group.TryMapToLayer(new((float)point.X, (float)point.Y), (float)InkSurface.ActualWidth,
+            (float)InkSurface.ActualHeight, out Vector2 mapped)) return false;
+        local = new Point(mapped.X, mapped.Y);
+        return true;
+    }
+
     private void InkSurface_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
         if (InkTrackingPointerPressed(e)) return;
@@ -1984,6 +2003,14 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        var pointerPoint = e.GetCurrentPoint(InkSurface);
+        _pointerGroup = CurrentGroupPlacement();
+        if (!TryGetLayerPoint(_pointerGroup, pointerPoint.Position, out Point local))
+        {
+            StatusText.Text = "Start inside the transformed layer's drawing area.";
+            e.Handled = true;
+            return;
+        }
         PausePlayback();
         if (_isInkLasso)
         {
@@ -1991,7 +2018,7 @@ public sealed partial class MainWindow : Window
             ClearInkSelection();
             _activePointerId = e.Pointer.PointerId;
             InkSurface.CapturePointer(e.Pointer);
-            AddLassoPoint(e.GetCurrentPoint(InkSurface).Position);
+            AddLassoPoint(local);
             e.Handled = true;
             return;
         }
@@ -2008,12 +2035,11 @@ public sealed partial class MainWindow : Window
         ClearInkSelection();
         BeginEdit();
         PromoteInterpolatedFrameForEditing();
-        var pointerPoint = e.GetCurrentPoint(InkSurface);
         _activePointerId = e.Pointer.PointerId;
         InkSurface.CapturePointer(e.Pointer);
         if (_isEraser)
         {
-            EraseAt(pointerPoint.Position);
+            EraseAt(local);
         }
         else
         {
@@ -2027,12 +2053,12 @@ public sealed partial class MainWindow : Window
 
             if (_inkShape is not null)
             {
-                _shapeStartPoint = pointerPoint.Position;
-                UpdateInkShape(pointerPoint.Position);
+                _shapeStartPoint = local;
+                UpdateInkShape(local);
             }
             else
             {
-                AddPoint(pointerPoint.Position, pointerPoint.Properties.Pressure);
+                AddPoint(local, pointerPoint.Properties.Pressure);
             }
         }
 
@@ -2042,28 +2068,32 @@ public sealed partial class MainWindow : Window
     private void InkSurface_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
         if (InkTrackingPointerMoved(e)) return;
-        var pointerPoint = e.GetCurrentPoint(InkSurface);
-        if (_activePointerId == e.Pointer.PointerId && _isInkLasso)
-        {
-            AddLassoPoint(pointerPoint.Position);
-        }
-        else if (_activePointerId == e.Pointer.PointerId && _isEraser)
-        {
-            EraseAt(pointerPoint.Position);
-        }
-        else if (_activePointerId == e.Pointer.PointerId)
-        {
-            if (_inkShape is not null)
-            {
-                UpdateInkShape(pointerPoint.Position);
-            }
-            else
-            {
-                AddPoint(pointerPoint.Position, pointerPoint.Properties.Pressure);
-            }
-        }
-
         e.Handled = true;
+        if (_activePointerId != e.Pointer.PointerId) return;
+        var pointerPoint = e.GetCurrentPoint(InkSurface);
+        if (!TryGetLayerPoint(_pointerGroup, pointerPoint.Position, out Point local))
+        {
+            // End the gesture rather than clamping outside points into a stroke along the layer edge.
+            FinishActiveEdit();
+            InkSurface.ReleasePointerCapture(e.Pointer);
+            return;
+        }
+        if (_isInkLasso)
+        {
+            AddLassoPoint(local);
+        }
+        else if (_isEraser)
+        {
+            EraseAt(local);
+        }
+        else if (_inkShape is not null)
+        {
+            UpdateInkShape(local);
+        }
+        else
+        {
+            AddPoint(local, pointerPoint.Properties.Pressure);
+        }
     }
 
     private void InkSurface_PointerReleased(object sender, PointerRoutedEventArgs e)
@@ -2072,24 +2102,31 @@ public sealed partial class MainWindow : Window
         if (_activePointerId == e.Pointer.PointerId)
         {
             var pointerPoint = e.GetCurrentPoint(InkSurface);
+            if (!TryGetLayerPoint(_pointerGroup, pointerPoint.Position, out Point local))
+            {
+                FinishActiveEdit();
+                InkSurface.ReleasePointerCapture(e.Pointer);
+                e.Handled = true;
+                return;
+            }
             if (_isInkLasso)
             {
-                AddLassoPoint(pointerPoint.Position);
+                AddLassoPoint(local);
                 FinishInkLasso();
             }
             else if (_isEraser)
             {
-                EraseAt(pointerPoint.Position);
+                EraseAt(local);
             }
             else
             {
                 if (_inkShape is not null)
                 {
-                    UpdateInkShape(pointerPoint.Position);
+                    UpdateInkShape(local);
                 }
                 else
                 {
-                    AddPoint(pointerPoint.Position, pointerPoint.Properties.Pressure, finalPoint: true);
+                    AddPoint(local, pointerPoint.Properties.Pressure, finalPoint: true);
                 }
             }
             bool inkDrawn = !_isEraser && !_isInkLasso && _activeStroke is { Count: > 0 };
@@ -2204,7 +2241,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        double radius = InkEraserRadiusSlider.Value;
+        double radius = InkEraserRadiusSlider.Value / Math.Sqrt(_pointerGroup.Transform.GetDeterminant());
         Point previous = _lastEraserPoint ?? point;
         double distance = Math.Sqrt(Math.Pow(point.X - previous.X, 2) + Math.Pow(point.Y - previous.Y, 2));
         int steps = Math.Max(1, (int)Math.Ceiling(distance / Math.Max(1, radius / 2)));
@@ -2236,9 +2273,10 @@ public sealed partial class MainWindow : Window
         UpdatePreviewEmptyState();
     }
 
-    private void DrawInkOnionSkins(CanvasDrawingSession session, float width, float height)
+    private void DrawInkOnionSkins(CanvasDrawingSession session, float width, float height,
+        EditorProject project, InkGroupLayout layout)
     {
-        if (_workspace != "Ink" || _isPlaying || IsOriginalPreview || OnionSkinToggle?.IsChecked != true)
+        if (OnionSkinToggle?.IsChecked != true)
         {
             return;
         }
@@ -2250,7 +2288,7 @@ public sealed partial class MainWindow : Window
             _onionPreviousCount, _onionNextCount, opacity, OnionFalloffSlider?.Value ?? 1))
         {
             uint? colour = originalColours ? null : guide.IsPrevious ? 0xFF00BFFFu : 0xFFFF69B4u;
-            foreach (InkLayerProject layer in _inkLayers.Where(layer => layer.IsVisible))
+            foreach (InkLayerProject layer in project.InkLayers.Where(layout.IsVisible))
             {
                 if (!InkObjectMotion.IsVisible(layer.ObjectTracking, seconds) ||
                     !InkObjectMotion.IsSourceCurrent(layer.ObjectTracking, _videoTracks))
@@ -2258,12 +2296,12 @@ public sealed partial class MainWindow : Window
                     continue;
                 }
 
-                InkObjectMotion.Draw(session, layer.ObjectTracking, seconds, width, height, drawing =>
-                    TimelineCompositor.DrawInkStrokes(drawing,
-                        InkCharacterRigs.Strokes(new EditorProject { Frames = _frames, FrameRate = _frameRate,
-                            CharacterRig = _characterRig, AudioTracks = _audioTracks.Select(track => track.Project).ToList() }, guide.FrameIndex, layer,
-                            InkTimeline.GetStartFramePosition(_frames, guide.FrameIndex) / _frameRate, width, height),
-                        point => ToColour(colour ?? point.BrushColour), width, height, 1, layer.Opacity * guide.Opacity));
+                TimelineCompositor.DrawInGroup(session, layout[layer.GroupId], () =>
+                    InkObjectMotion.Draw(session, layer.ObjectTracking, seconds, width, height, drawing =>
+                        TimelineCompositor.DrawInkStrokes(drawing,
+                            InkCharacterRigs.Strokes(project, guide.FrameIndex, layer,
+                                InkTimeline.GetStartFramePosition(_frames, guide.FrameIndex) / _frameRate, width, height),
+                            point => ToColour(colour ?? point.BrushColour), width, height, 1, layer.Opacity * guide.Opacity)));
             }
 
             if (OnionTextToggle?.IsChecked != false)
@@ -2287,11 +2325,12 @@ public sealed partial class MainWindow : Window
     {
         float width = (float)sender.ActualWidth;
         float height = (float)sender.ActualHeight;
-        DrawInkSelection(args.DrawingSession, width, height);
+        InkGroupPlacement group = CurrentGroupPlacement();
+        TimelineCompositor.DrawInGroup(args.DrawingSession, group, () => DrawInkSelection(args.DrawingSession, width, height));
         DrawSelectedInkText(args.DrawingSession, width, height);
         DrawInkRulers(args.DrawingSession, width, height);
         DrawInkTrackingBox(args.DrawingSession, width, height);
-        DrawCharacterBones(args.DrawingSession, width, height);
+        TimelineCompositor.DrawInGroup(args.DrawingSession, group, () => DrawCharacterBones(args.DrawingSession, width, height));
     }
 
     private static Windows.UI.Color ToColour(uint argb) => TimelineCompositor.ToColour(argb);
@@ -2577,6 +2616,7 @@ public sealed partial class MainWindow : Window
             AudioMixLayout = _audioMixLayout,
             AudioBuses = _audioBuses.Select(AudioBuses.Clone).ToList(),
             InkLayers = _inkLayers.Select(CloneInkLayer).ToList(),
+            InkLayerGroups = _inkLayerGroups.Select(InkLayerGrouping.Clone).ToList(),
             CharacterRig = _characterRig is null ? null : InkCharacterRigs.Clone(_characterRig),
             ActiveInkLayerId = _activeInkLayerId,
             CompositeGraph = _compositeGraph is null ? null : InkCompositeGraphs.Clone(_compositeGraph),
@@ -2607,6 +2647,7 @@ public sealed partial class MainWindow : Window
 
     private void RestoreProjectState(EditorProject project)
     {
+        string? selectedGroupId = SelectedGroupId(InkLayerGroupSelector);
         ClearAudioMasterAnalysis();
         PausePlayback();
         DisposeVst3Editors();
@@ -2615,6 +2656,8 @@ public sealed partial class MainWindow : Window
         _frames.AddRange(project.Frames.Select(CloneFrame));
         _inkLayers.Clear();
         _inkLayers.AddRange(project.InkLayers.Select(CloneInkLayer));
+        _inkLayerGroups.Clear();
+        _inkLayerGroups.AddRange(project.InkLayerGroups.Select(InkLayerGrouping.Clone));
         _activeInkLayerId = project.ActiveInkLayerId;
         _characterRig = project.CharacterRig is null ? null : InkCharacterRigs.Clone(project.CharacterRig);
         _compositeGraph = project.CompositeGraph is null ? null : InkCompositeGraphs.Clone(project.CompositeGraph);
@@ -2635,7 +2678,7 @@ public sealed partial class MainWindow : Window
         RestoreAudioTrackModels(project.AudioTracks);
         SyncPreviewSubmixes();
         UpdateAudioMixLayoutSelector();
-        RefreshInkLayers();
+        RefreshInkLayers(_inkLayerGroups.Any(group => group.Id == selectedGroupId) ? selectedGroupId : null);
         RefreshCompositeGraphEditor();
         _isRestoringProject = false;
         _activePointerId = null;

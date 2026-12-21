@@ -27,9 +27,14 @@ public static partial class TimelineCompositor
         Color.FromArgb((byte)(colour.A * Math.Clamp(opacity, 0, 1)), colour.R, colour.G, colour.B);
 
     /// <summary>True when an enabled node graph or any visible layer needs offscreen rendering (blend modes, layer effects, clipping masks or occlusion mattes).</summary>
-    public static bool RequiresLayerCompositing(EditorProject project) =>
-        project.CompositeGraph is { Enabled: true } ||
-        project.InkLayers.Any(layer => layer.IsVisible && (layer.ClipToLayerBelow || layer.IsHoldout || RequiresOffscreen(layer)));
+    public static bool RequiresLayerCompositing(EditorProject project)
+    {
+        if (project.CompositeGraph is { Enabled: true }) return true;
+        InkGroupLayout? layout = null;
+        return project.InkLayers.Any(layer => layer.IsVisible &&
+            (layer.ClipToLayerBelow || layer.IsHoldout || RequiresOffscreen(layer)) &&
+            (layout ??= InkGroupLayout.Resolve(project.InkLayerGroups)).IsVisible(layer));
+    }
 
     private static bool RequiresOffscreen(InkLayerProject layer) =>
         layer.BlendMode != InkLayerBlendMode.Normal || InkLayerEffects.HasEffects(layer);
@@ -539,6 +544,20 @@ public static partial class TimelineCompositor
         }
     }
 
+    internal static void DrawInGroup(CanvasDrawingSession session, InkGroupPlacement group, Action draw)
+    {
+        if (!group.IsVisible) return;
+        if (group.Transform.IsIdentity)
+        {
+            draw();
+            return;
+        }
+        Matrix3x2 original = session.Transform;
+        session.Transform = group.Transform * original;
+        try { draw(); }
+        finally { session.Transform = original; }
+    }
+
     /// <summary>Draws normal-mode layers and text into an existing session. Use CompositeInkFrame for blend modes.</summary>
     public static void DrawInkFrame(
         CanvasDrawingSession session,
@@ -555,14 +574,13 @@ public static partial class TimelineCompositor
         }
 
         double seconds = timelineSeconds ?? InkTimeline.GetStartFramePosition(project.Frames, frameIndex) / project.FrameRate;
-        foreach (InkLayerProject layer in project.InkLayers.Where(layer => layer.IsVisible))
+        InkGroupLayout layout = InkGroupLayout.Resolve(project.InkLayerGroups, width, height);
+        foreach (InkLayerProject layer in project.InkLayers.Where(layout.IsVisible))
         {
             if (!InkObjectMotion.IsVisible(layer.ObjectTracking, seconds) ||
                 !InkObjectMotion.IsSourceCurrent(layer.ObjectTracking, project.VideoTracks)) continue;
-            IReadOnlyList<List<InkPoint>> strokes = InkCharacterRigs.Strokes(project, frameIndex, layer, seconds, width, height);
-            InkObjectMotion.Draw(session, layer.ObjectTracking, seconds, width, height, drawing =>
-                DrawInkStrokes(drawing, strokes,
-                    point => ToColour(point.BrushColour), width, height, sizeScale, layer.Opacity));
+            DrawInGroup(session, layout[layer.GroupId], () =>
+                DrawInkLayer(session, project, layer, frameIndex, width, height, sizeScale, seconds));
         }
 
         foreach (InkTextOverlay overlay in project.Frames[frameIndex].TextOverlays)
@@ -638,11 +656,12 @@ public static partial class TimelineCompositor
         }
 
         Matrix3x2 drawingTransform = contentTransform ?? Matrix3x2.Identity;
+        InkGroupLayout layout = InkGroupLayout.Resolve(project.InkLayerGroups, width, height);
         double seconds = timelineSeconds ?? InkTimeline.GetStartFramePosition(project.Frames, frameIndex) / project.FrameRate;
         if (project.CompositeGraph is { Enabled: true } graph)
         {
             return CompositeGraphFrame(device, background, targetWidth, targetHeight, project, graph, frameIndex,
-                width, height, sizeScale, seconds, drawingTransform);
+                width, height, sizeScale, seconds, drawingTransform, layout);
         }
 
         CanvasRenderTarget current = CreateTarget(device, targetWidth, targetHeight);
@@ -666,27 +685,28 @@ public static partial class TimelineCompositor
                 }
 
                 bool paintedVisible = InkAutoMattes.IsPaintedVisible(layer, project.VideoTracks, seconds);
-                if (!layer.IsVisible ||
+                if (!layout.IsVisible(layer) ||
                     (!paintedVisible && !InkAutoMattes.IsActive(layer, project.VideoTracks, seconds)) ||
                     (clipped && clipBase is null))
                 {
                     continue;
                 }
 
+                Matrix3x2 layerTransform = layout[layer.GroupId].Transform * drawingTransform;
                 if (layer.IsHoldout)
                 {
                     CanvasRenderTarget restored = ApplyHoldout(device, current, background, project, layer, frameIndex,
-                        targetWidth, targetHeight, width, height, sizeScale, seconds, drawingTransform);
+                        targetWidth, targetHeight, width, height, sizeScale, seconds, layerTransform);
                     current.Dispose();
                     current = restored;
                     continue;
                 }
 
-                bool isClipBase = !clipped && HasVisibleClippedLayerAbove(project.InkLayers, layerIndex);
+                bool isClipBase = !clipped && HasVisibleClippedLayerAbove(project.InkLayers, layerIndex, layout);
                 if (!clipped && !isClipBase && !RequiresOffscreen(layer))
                 {
                     using CanvasDrawingSession session = current.CreateDrawingSession();
-                    session.Transform = drawingTransform;
+                    session.Transform = layerTransform;
                     DrawInkLayer(session, project, layer, frameIndex, width, height, sizeScale, seconds);
                     continue;
                 }
@@ -697,7 +717,7 @@ public static partial class TimelineCompositor
                     using (CanvasDrawingSession session = foreground.CreateDrawingSession())
                     {
                         session.Clear(Color.FromArgb(0, 0, 0, 0));
-                        session.Transform = drawingTransform;
+                        session.Transform = layerTransform;
                         DrawInkLayer(session, project, layer, frameIndex, width, height, sizeScale, seconds);
                     }
 
@@ -801,11 +821,11 @@ public static partial class TimelineCompositor
     }
 
     /// <summary>True when a visible layer directly above (before the next unclipped layer) clips to this layer.</summary>
-    private static bool HasVisibleClippedLayerAbove(IReadOnlyList<InkLayerProject> layers, int index)
+    private static bool HasVisibleClippedLayerAbove(IReadOnlyList<InkLayerProject> layers, int index, InkGroupLayout layout)
     {
         for (int above = index + 1; above < layers.Count && layers[above].ClipToLayerBelow && !layers[above].IsHoldout; above++)
         {
-            if (layers[above].IsVisible)
+            if (layout.IsVisible(layers[above]))
             {
                 return true;
             }
@@ -911,14 +931,18 @@ public static partial class TimelineCompositor
     public static void DrawLayerTint(CanvasDrawingSession session, EditorProject project, InkLayerProject layer,
         int frameIndex, float width, float height, double seconds, Color tint)
     {
-        if (layer.IsHoldout) InkAutoMattes.Draw(session, layer.AutoMatte, project.VideoTracks, seconds, width, height, tint);
-        if (!InkObjectMotion.IsVisible(layer.ObjectTracking, seconds) ||
-            !InkObjectMotion.IsSourceCurrent(layer.ObjectTracking, project.VideoTracks)) return;
-        IReadOnlyList<List<InkPoint>> strokes = InkCharacterRigs.Strokes(project, frameIndex, layer, seconds, width, height);
-        InkObjectMotion.Draw(session, layer.ObjectTracking, seconds, width, height, drawing =>
-            DrawInkStrokes(drawing, strokes,
-                point => Color.FromArgb((byte)(tint.A * (point.BrushColour >> 24) / 255), tint.R, tint.G, tint.B),
-                width, height, 1));
+        if (!layer.IsVisible) return;
+        DrawInGroup(session, InkGroupLayout.Resolve(project.InkLayerGroups, width, height)[layer.GroupId], () =>
+        {
+            if (layer.IsHoldout) InkAutoMattes.Draw(session, layer.AutoMatte, project.VideoTracks, seconds, width, height, tint);
+            if (!InkObjectMotion.IsVisible(layer.ObjectTracking, seconds) ||
+                !InkObjectMotion.IsSourceCurrent(layer.ObjectTracking, project.VideoTracks)) return;
+            IReadOnlyList<List<InkPoint>> strokes = InkCharacterRigs.Strokes(project, frameIndex, layer, seconds, width, height);
+            InkObjectMotion.Draw(session, layer.ObjectTracking, seconds, width, height, drawing =>
+                DrawInkStrokes(drawing, strokes,
+                    point => Color.FromArgb((byte)(tint.A * (point.BrushColour >> 24) / 255), tint.R, tint.G, tint.B),
+                    width, height, 1));
+        });
     }
 
     private static CanvasRenderTarget CreateTarget(ICanvasResourceCreator device, float width, float height) =>

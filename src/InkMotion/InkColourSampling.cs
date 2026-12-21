@@ -15,7 +15,8 @@ public static class InkColourSampling
     {
         ArgumentNullException.ThrowIfNull(drawMedia);
         (int pixelX, int pixelY) = GetPixel(x, y, width, height);
-        if (project.CompositeGraph is { Enabled: true })
+        // Spatial effects need neighbouring pixels, even when the requested sample is a single pixel.
+        if (project.CompositeGraph is { Enabled: true } || project.InkLayers.Any(InkLayerEffects.HasEffects))
         {
             float targetWidth = (float)Math.Ceiling(width);
             float targetHeight = (float)Math.Ceiling(height);
