@@ -6,7 +6,7 @@ namespace InkMotion;
 
 public sealed class EditorProject
 {
-    public const int CurrentVersion = 99;
+    public const int CurrentVersion = 100;
     public int Version { get; set; } = CurrentVersion;
     public double FrameRate { get; set; } = 24;
     /// <summary>Null preserves legacy viewport/output framing; otherwise the saved canvas has a fixed aspect ratio.</summary>
@@ -786,7 +786,7 @@ public static class EditorProjectSerialiser
         {
             project.Version = EditorProject.CurrentVersion;
         }
-        if (project.Version == 98)
+        if (project.Version is 98 or 99)
         {
             project.Version = EditorProject.CurrentVersion;
         }
@@ -802,7 +802,7 @@ public static class EditorProjectSerialiser
         pending.Push(project);
         while (pending.TryPop(out EditorProject? current))
         {
-            if (!ReferenceEquals(current, project) && current.Version is >= 86 and <= 98)
+            if (!ReferenceEquals(current, project) && current.Version is >= 86 and <= 99)
             {
                 current.Version = EditorProject.CurrentVersion;
             }

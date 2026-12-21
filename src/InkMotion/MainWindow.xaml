@@ -1463,9 +1463,16 @@
                                 <NumberBox x:Name="InkGroupScaleBox" Grid.Row="1" Grid.Column="1" Header="Scale (%)" Minimum="10" Maximum="1000" Value="100" />
                             </Grid>
                             <StackPanel Orientation="Horizontal" Spacing="6">
-                                <Button Content="Apply transform" Tag="apply" Click="TransformInkGroup_Click" />
+                                <Button x:Name="ApplyInkGroupTransformButton" Content="Apply transform" Click="TransformInkGroup_Click" />
                                 <Button Content="Reset transform" Tag="reset" Click="TransformInkGroup_Click" />
                             </StackPanel>
+                            <Button x:Name="AddInkGroupKeyframeButton" Content="Add first keyframe" Tag="animate" Click="TransformInkGroup_Click" />
+                            <Button x:Name="RemoveInkGroupKeyframeButton" Content="Remove transform keyframe" Click="RemoveInkGroupKeyframe_Click" />
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Button x:Name="PreviousInkGroupKeyframeButton" Content="Previous keyframe" Click="NavigateInkGroupKeyframe_Click" />
+                                <Button x:Name="NextInkGroupKeyframeButton" Content="Next keyframe" Tag="next" Click="NavigateInkGroupKeyframe_Click" />
+                            </StackPanel>
+                            <TextBlock x:Name="InkGroupKeyframeStatus" TextWrapping="Wrap" Style="{StaticResource HintTextStyle}" />
                         </StackPanel>
                         <TextBlock Text="FOLLOW OBJECT" Style="{StaticResource SectionHeaderTextStyle}" />
                         <ComboBox x:Name="InkTrackingTargetSelector" Header="Tracking target" SelectedIndex="0"

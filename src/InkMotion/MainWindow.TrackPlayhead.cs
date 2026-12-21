@@ -84,6 +84,8 @@ public sealed partial class MainWindow
         };
 
         double pixelsPerFrame = _timelinePixelsPerSecond / _frameRate;
+        InkLayerGroup? group = SelectedInkGroup;
+        int exposureFrames = group is { TransformKeyframes.Count: > 0 } ? InkTimeline.GetTotalExposureFrames(_frames) : 0;
         foreach (Windows.Foundation.Rect region in args.InvalidatedRegions)
         {
             using var session = sender.CreateDrawingSession(region);
@@ -120,6 +122,17 @@ public sealed partial class MainWindow
                     session.DrawText(label, new Windows.Foundation.Rect(left + 3, 2, labelWidth, 30),
                         Windows.UI.Color.FromArgb(255, 236, 239, 244), _timelineLabelFormat);
                     lastLabelEnd = left + labelWidth + 4;
+                }
+            }
+            if (group is not null)
+            {
+                foreach (InkGroupTransformKeyframe key in group.TransformKeyframes)
+                {
+                    if (key.Frame >= exposureFrames) break;
+                    float x = (float)(key.Frame * pixelsPerFrame) + 3;
+                    if (x + 3 < region.Left) continue;
+                    if (x - 3 > region.Right) break;
+                    session.FillCircle(x, 6, 3, Windows.UI.Color.FromArgb(255, 255, 219, 111));
                 }
             }
         }
