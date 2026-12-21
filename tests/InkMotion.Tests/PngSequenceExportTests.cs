@@ -9,6 +9,37 @@ namespace InkMotion.Tests;
 
 public sealed class PngSequenceExportTests
 {
+    [Fact]
+    public async Task TransparentInk_NestedGroup_ExportsPlacedArtworkWithoutBakingIt()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"InkMotion grouped PNG {Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        string output = Path.Combine(root, "sequence");
+        var profile = VideoExportProfile.Create(100, 100, 24);
+        var project = new EditorProject
+        {
+            InkLayerGroups = [new() { Id = "a", OffsetY = 0.3 }, new() { Id = "b", ParentId = "a", OffsetX = 0.4 }],
+            InkLayers = [new() { GroupId = "b" }],
+            Frames = [new() { Strokes = [InkStrokeEditing.CreateShape(InkShape.Rectangle,
+                0.1, 0.1, 0.3, 0.3, 1, 0xFF00FF00, filled: true)] }],
+        };
+        string before = EditorProjectSerialiser.Serialise(project);
+        try
+        {
+            await PngSequenceExporter.ExportAsync(project, new(profile, 100, PngSequenceExportMode.TransparentInk),
+                output, null, CancellationToken.None);
+            byte[] pixels = await ReadFrameAsync(output, 0, profile);
+            int placed = (50 * profile.Width + 60) * 4;
+            Assert.Equal(new byte[] { 0, 255, 0, 255 }, pixels[placed..(placed + 4)]);
+            Assert.Equal(0, pixels[(20 * profile.Width + 20) * 4 + 3]);
+            Assert.Equal(before, EditorProjectSerialiser.Serialise(project));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(false, 48)]
     [InlineData(true, 48)]

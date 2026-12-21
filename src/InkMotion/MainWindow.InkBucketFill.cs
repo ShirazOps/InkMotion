@@ -59,9 +59,14 @@ public sealed partial class MainWindow
                 return;
             }
 
+            if (!TryGetLayerPoint(CurrentGroupPlacement(), point, out Point local))
+            {
+                StatusText.Text = "Choose a fill point inside the transformed layer's drawing area.";
+                return;
+            }
             List<InkPoint> fill = InkBucketFill.Create(InkSurface,
                 GetDisplayedLayerStrokes(_selectedFrameIndex, _activeInkLayerId),
-                InkSurface.ActualWidth, InkSurface.ActualHeight, point.X, point.Y, _brushColour, CurrentInkLayer.AlphaLock);
+                InkSurface.ActualWidth, InkSurface.ActualHeight, local.X, local.Y, _brushColour, CurrentInkLayer.AlphaLock);
             ClearInkSelection();
             BeginEdit();
             PromoteInterpolatedFrameForEditing();

@@ -325,7 +325,7 @@ public static class VideoExporter
             _profile = request.Profile;
             _warnings = warnings;
             _previewSdr = previewSdr;
-            foreach (InkLayerProject layer in _project.InkLayers.Where(layer => layer.IsVisible))
+            foreach (InkLayerProject layer in _project.InkLayers.Where(InkGroupLayout.Resolve(_project.InkLayerGroups).IsVisible))
             {
                 if (!InkObjectMotion.IsSourceCurrent(layer.ObjectTracking, _project.VideoTracks))
                     throw new InvalidOperationException($"Object tracking on '{layer.Name}' no longer matches its source clip. Clear and recalculate it, or disable Follow object.");

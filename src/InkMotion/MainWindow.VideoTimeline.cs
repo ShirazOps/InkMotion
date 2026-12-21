@@ -1249,6 +1249,7 @@ public sealed partial class MainWindow
             VideoTracks = _videoTracks,
             AudioTracks = _audioTracks.Select(track => track.Project).ToList(),
             InkLayers = _characterRigPreview?.InkLayers ?? _inkLayers,
+            InkLayerGroups = _characterRigPreview?.InkLayerGroups ?? _inkLayerGroups,
             CharacterRig = _characterRigPreview?.CharacterRig ?? _characterRig,
             CompositeGraph = _compositeGraph,
             Frames = _frames,
@@ -1259,8 +1260,13 @@ public sealed partial class MainWindow
         {
             session.Clear(Color.FromArgb(0, 0, 0, 0));
             DrawVideoComposition(sender, session, seconds, width, height, hdrPreview: hdrPreview);
-            DrawInkGuides(session, width, height);
-            DrawInkOnionSkins(session, width, height);
+            if (_workspace == "Ink" && !_isPlaying && !IsOriginalPreview)
+            {
+                InkGroupLayout layout = InkGroupLayout.Resolve(project.InkLayerGroups, width, height);
+                TimelineCompositor.DrawInGroup(session, layout[CurrentInkLayer.GroupId], () =>
+                    DrawInkGuides(session, width, height));
+                DrawInkOnionSkins(session, width, height, project, layout);
+            }
             if (!hasBlendModes)
             {
                 TimelineCompositor.DrawInkFrame(session, project, frameIndex, width, height, 1, seconds);

@@ -22,7 +22,8 @@ public static partial class TimelineCompositor
         float height,
         float sizeScale,
         double seconds,
-        Matrix3x2 drawingTransform)
+        Matrix3x2 drawingTransform,
+        InkGroupLayout layout)
     {
         var nodes = graph.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
         var results = new Dictionary<string, CanvasRenderTarget?>(StringComparer.Ordinal);
@@ -40,7 +41,7 @@ public static partial class TimelineCompositor
             {
                 InkCompositeNodeKind.Picture => DrawGraphPicture(device, background, targetWidth, targetHeight),
                 InkCompositeNodeKind.InkLayer => DrawGraphLayer(device, project, node, frameIndex, targetWidth, targetHeight,
-                    width, height, sizeScale, seconds, drawingTransform),
+                    width, height, sizeScale, seconds, drawingTransform, layout),
                 InkCompositeNodeKind.Text => DrawGraphText(device, project, frameIndex, targetWidth, targetHeight,
                     width, height, sizeScale, seconds, drawingTransform),
                 InkCompositeNodeKind.Scene3D => DrawGraphScene3D(device, node, targetWidth, targetHeight,
@@ -95,11 +96,11 @@ public static partial class TimelineCompositor
 
     private static CanvasRenderTarget? DrawGraphLayer(ICanvasResourceCreator device, EditorProject project,
         InkCompositeNode node, int frameIndex, float targetWidth, float targetHeight, float width, float height,
-        float sizeScale, double seconds, Matrix3x2 drawingTransform)
+        float sizeScale, double seconds, Matrix3x2 drawingTransform, InkGroupLayout layout)
     {
         InkLayerProject? layer = project.InkLayers.FirstOrDefault(candidate => candidate.Id == node.LayerId);
         bool paintedVisible = layer is not null && InkAutoMattes.IsPaintedVisible(layer, project.VideoTracks, seconds);
-        if (layer is null || !layer.IsVisible ||
+        if (layer is null || !layout.IsVisible(layer) ||
             (!paintedVisible && !InkAutoMattes.IsActive(layer, project.VideoTracks, seconds)))
         {
             return null;
@@ -107,7 +108,7 @@ public static partial class TimelineCompositor
 
         CanvasRenderTarget result = DrawGraphTarget(device, targetWidth, targetHeight, session =>
         {
-            session.Transform = drawingTransform;
+            session.Transform = layout[layer.GroupId].Transform * drawingTransform;
             if (paintedVisible) DrawInkLayer(session, project, layer, frameIndex, width, height, sizeScale, seconds);
             if (layer.IsHoldout)
                 InkAutoMattes.Draw(session, layer.AutoMatte, project.VideoTracks, seconds, width, height,

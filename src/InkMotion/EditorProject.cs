@@ -6,7 +6,7 @@ namespace InkMotion;
 
 public sealed class EditorProject
 {
-    public const int CurrentVersion = 98;
+    public const int CurrentVersion = 99;
     public int Version { get; set; } = CurrentVersion;
     public double FrameRate { get; set; } = 24;
     /// <summary>Null preserves legacy viewport/output framing; otherwise the saved canvas has a fixed aspect ratio.</summary>
@@ -28,6 +28,7 @@ public sealed class EditorProject
     /// <summary>Submix buses; tracks routed to none of them feed the master mix directly.</summary>
     public List<AudioBusProject> AudioBuses { get; set; } = [];
     public List<InkLayerProject> InkLayers { get; set; } = [new()];
+    public List<InkLayerGroup> InkLayerGroups { get; set; } = [];
     public InkCharacterRig? CharacterRig { get; set; }
     public string ActiveInkLayerId { get; set; } = "ink-1";
     /// <summary>Optional node graph that replaces the layer stack while enabled; null in older projects.</summary>
@@ -50,6 +51,7 @@ public sealed class InkLayerProject
 {
     public string Id { get; set; } = "ink-1";
     public string Name { get; set; } = "Ink 1";
+    public string? GroupId { get; set; }
     public bool IsVisible { get; set; } = true;
     public bool IsLocked { get; set; }
     public bool AlphaLock { get; set; }
@@ -784,9 +786,46 @@ public static class EditorProjectSerialiser
         {
             project.Version = EditorProject.CurrentVersion;
         }
+        if (project.Version == 98)
+        {
+            project.Version = EditorProject.CurrentVersion;
+        }
 
+        MigrateNestedProjectVersions(project);
         EditorProjectValidation.Validate(project);
         return project;
+    }
+
+    private static void MigrateNestedProjectVersions(EditorProject project)
+    {
+        var pending = new Stack<EditorProject>();
+        pending.Push(project);
+        while (pending.TryPop(out EditorProject? current))
+        {
+            if (!ReferenceEquals(current, project) && current.Version is >= 86 and <= 98)
+            {
+                current.Version = EditorProject.CurrentVersion;
+            }
+
+            if (current.VideoTracks is null)
+            {
+                continue;
+            }
+            foreach (TimelineTrackProject? track in current.VideoTracks)
+            {
+                if (track?.Clips is null)
+                {
+                    continue;
+                }
+                foreach (TimelineClipProject? clip in track.Clips)
+                {
+                    if (clip?.NestedProject is { } nested)
+                    {
+                        pending.Push(nested);
+                    }
+                }
+            }
+        }
     }
 
     private static void MigrateLegacyMulticamClipIds(JsonNode root)
@@ -1342,6 +1381,11 @@ internal static class EditorProjectValidation
             !project.InkLayers.Any(layer => layer.Id == "ink-1"))
         {
             throw new InvalidDataException("Ink layers must have unique ids, names, valid opacity, and an active layer.");
+        }
+
+        if (InkLayerGrouping.Validate(project.InkLayerGroups, project.InkLayers) is string groupError)
+        {
+            throw new InvalidDataException(groupError);
         }
 
         if (InkCompositeGraphs.Validate(project.CompositeGraph) is string graphError)

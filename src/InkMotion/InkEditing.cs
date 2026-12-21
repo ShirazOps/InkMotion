@@ -220,6 +220,8 @@ public static class InkEditing
 
         InkLayerProject source = layers[index];
         InkLayerProject target = layers[index - 1];
+        if (source.GroupId != target.GroupId)
+            throw new InvalidOperationException("Move both layers into the same group before merging their drawings.");
         if (source.RigBinding is not null || target.RigBinding is not null || source.LipSync is not null || target.LipSync is not null)
         {
             throw new InvalidOperationException("Unbind both layers from character rigs and clear lip-sync before merging their drawings.");
@@ -323,6 +325,7 @@ public static class InkEditing
     {
         Id = layer.Id,
         Name = layer.Name,
+        GroupId = layer.GroupId,
         IsVisible = layer.IsVisible,
         IsLocked = layer.IsLocked,
         AlphaLock = layer.AlphaLock,

@@ -1429,6 +1429,44 @@
                             <Button Content="Remove" Tag="remove" Click="InkLayerAction_Click" />
                         </StackPanel>
                         <Button x:Name="QuickStartAddInkLayerButton" Content="Add ink layer" Click="AddInkLayer_Click" />
+                        <TextBlock Text="LAYER GROUPS" Style="{StaticResource SectionHeaderTextStyle}" />
+                        <ComboBox x:Name="InkLayerGroupSelector" Header="Group" SelectionChanged="InkLayerGroup_SelectionChanged" />
+                        <TextBox x:Name="InkLayerGroupNameBox" Header="Group name" MaxLength="200" />
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Button Content="Add group" Click="AddInkLayerGroup_Click" />
+                            <Button Content="Rename group" Click="RenameInkLayerGroup_Click" />
+                            <Button Content="Ungroup" Click="UngroupInkLayerGroup_Click" />
+                        </StackPanel>
+                        <ComboBox x:Name="InkLayerGroupParentSelector" Header="Move selected group into" />
+                        <Button Content="Move group" Click="MoveInkLayerGroup_Click" />
+                        <Button Content="Move selected layer into group" Click="MoveInkLayerToGroup_Click" />
+                        <TextBlock x:Name="InkLayerGroupMembershipText" TextWrapping="Wrap" Style="{StaticResource HintTextStyle}" />
+                        <TextBlock Text="Add group creates a child of the selected group. Choose No group for the root. Ungroup removes the group's visibility and transform, keeping its children." TextWrapping="Wrap" Style="{StaticResource HintTextStyle}" />
+                        <StackPanel x:Name="InkGroupProperties" Spacing="6">
+                            <Button x:Name="InkGroupVisibilityButton" Content="Hide group" Click="InkGroupVisibility_Click" />
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Button Content="Raise group" Tag="raise" Click="OrderInkGroup_Click" />
+                                <Button Content="Lower group" Tag="lower" Click="OrderInkGroup_Click" />
+                            </StackPanel>
+                            <Grid ColumnSpacing="6" RowSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition />
+                                    <ColumnDefinition />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <NumberBox x:Name="InkGroupXBox" Header="Offset X (%)" Minimum="-100" Maximum="100" Value="0" />
+                                <NumberBox x:Name="InkGroupYBox" Grid.Column="1" Header="Offset Y (%)" Minimum="-100" Maximum="100" Value="0" />
+                                <NumberBox x:Name="InkGroupAngleBox" Grid.Row="1" Header="Angle (degrees)" Minimum="-360" Maximum="360" Value="0" />
+                                <NumberBox x:Name="InkGroupScaleBox" Grid.Row="1" Grid.Column="1" Header="Scale (%)" Minimum="10" Maximum="1000" Value="100" />
+                            </Grid>
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Button Content="Apply transform" Tag="apply" Click="TransformInkGroup_Click" />
+                                <Button Content="Reset transform" Tag="reset" Click="TransformInkGroup_Click" />
+                            </StackPanel>
+                        </StackPanel>
                         <TextBlock Text="FOLLOW OBJECT" Style="{StaticResource SectionHeaderTextStyle}" />
                         <ComboBox x:Name="InkTrackingTargetSelector" Header="Tracking target" SelectedIndex="0"
                                   SelectionChanged="InkTrackingTarget_Changed">

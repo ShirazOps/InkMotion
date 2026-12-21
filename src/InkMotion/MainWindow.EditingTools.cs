@@ -68,6 +68,11 @@ public sealed partial class MainWindow
 
     private bool EnsureInkLayerEditable()
     {
+        if (!InkGroupLayout.Resolve(_inkLayerGroups)[CurrentInkLayer.GroupId].IsVisible)
+        {
+            StatusText.Text = "Show the layer's group and its parents before editing the drawing.";
+            return false;
+        }
         if (CurrentInkLayer.LipSync is { Enabled: true })
         {
             StatusText.Text = "Turn lip-sync preview off before editing the layer drawing, or use Edit selected mouth in Lip-sync.";

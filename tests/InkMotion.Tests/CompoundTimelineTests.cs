@@ -37,6 +37,17 @@ public sealed class CompoundTimelineTests
     }
 
     [Fact]
+    public void EmbeddedTimeline_MigratesPreviousProjectVersion()
+    {
+        var project = new EditorProject { VideoTracks = [CompoundTrack(new EditorProject())] };
+        string json = EditorProjectSerialiser.Serialise(project)
+            .Replace($"\"Version\": {EditorProject.CurrentVersion}", "\"Version\": 98", StringComparison.Ordinal);
+        EditorProject restored = EditorProjectSerialiser.Deserialise(json);
+        Assert.Equal(EditorProject.CurrentVersion, restored.VideoTracks[0].Clips[0].NestedProject!.Version);
+        Assert.Empty(restored.VideoTracks[0].Clips[0].NestedProject!.InkLayerGroups);
+    }
+
+    [Fact]
     public void Validation_RejectsCyclesSharedProjectsAndExcessiveDepth()
     {
         var cyclic = new EditorProject();
