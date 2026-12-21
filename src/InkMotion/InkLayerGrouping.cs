@@ -12,6 +12,7 @@ public sealed class InkLayerGroup
     public double OffsetY { get; set; }
     public double RotationDegrees { get; set; }
     public double Scale { get; set; } = 1;
+    public List<InkGroupTransformKeyframe> TransformKeyframes { get; set; } = [];
 }
 
 internal readonly record struct InkGroupPlacement(bool IsVisible, Matrix3x2 Transform)
@@ -35,7 +36,8 @@ internal sealed class InkGroupLayout
     public InkGroupPlacement this[string? id] => id is null ? InkGroupPlacement.Identity : _placements[id];
     public bool IsVisible(InkLayerProject layer) => layer.IsVisible && this[layer.GroupId].IsVisible;
 
-    public static InkGroupLayout Resolve(IReadOnlyList<InkLayerGroup> groups, float width = 1, float height = 1)
+    public static InkGroupLayout Resolve(IReadOnlyList<InkLayerGroup> groups, float width = 1, float height = 1,
+        double frame = 0)
     {
         if (groups.Count == 0) return Empty;
         var layout = new InkGroupLayout();
@@ -49,9 +51,10 @@ internal sealed class InkGroupLayout
                 throw new InvalidDataException("Ink groups cannot contain cycles or exceed 32 levels.");
             InkGroupPlacement parent = group.ParentId is null
                 ? InkGroupPlacement.Identity : Place(lookup[group.ParentId], depth + 1);
-            Matrix3x2 local = Matrix3x2.CreateScale((float)group.Scale, centre) *
-                Matrix3x2.CreateRotation((float)(group.RotationDegrees * Math.PI / 180), centre) *
-                Matrix3x2.CreateTranslation((float)(group.OffsetX * width), (float)(group.OffsetY * height));
+            InkGroupTransform transform = InkGroupTransformKeyframes.GetValue(group, frame);
+            Matrix3x2 local = Matrix3x2.CreateScale((float)transform.Scale, centre) *
+                Matrix3x2.CreateRotation((float)(transform.RotationDegrees * Math.PI / 180), centre) *
+                Matrix3x2.CreateTranslation((float)(transform.OffsetX * width), (float)(transform.OffsetY * height));
             return layout._placements[group.Id] = new(group.IsVisible && parent.IsVisible, local * parent.Transform);
         }
 
@@ -69,6 +72,7 @@ public static class InkLayerGrouping
     {
         Id = group.Id, Name = group.Name, ParentId = group.ParentId, IsVisible = group.IsVisible,
         OffsetX = group.OffsetX, OffsetY = group.OffsetY, RotationDegrees = group.RotationDegrees, Scale = group.Scale,
+        TransformKeyframes = [.. group.TransformKeyframes],
     };
 
     public static string? Validate(IReadOnlyList<InkLayerGroup>? groups, IReadOnlyList<InkLayerProject> layers)
@@ -82,24 +86,41 @@ public static class InkLayerGrouping
         }
 
         var lookup = groups.ToDictionary(group => group.Id, StringComparer.Ordinal);
+        var scaleBounds = new Dictionary<string, (double Min, double Max)>(StringComparer.Ordinal);
         foreach (InkLayerGroup group in groups)
         {
-            if (!double.IsFinite(group.Scale) || group.Scale is < 0.1 or > 10 ||
-                !double.IsFinite(group.RotationDegrees) || Math.Abs(group.RotationDegrees) > 360 ||
-                !double.IsFinite(group.OffsetX) || Math.Abs(group.OffsetX) > 1 ||
-                !double.IsFinite(group.OffsetY) || Math.Abs(group.OffsetY) > 1)
+            if (!InkGroupTransformKeyframes.IsValid(InkGroupTransformKeyframes.GetStaticValue(group)))
                 return "Use a group scale of 10 to 1,000%, rotation from -360 to 360 degrees and offsets from -100 to 100%.";
 
+            if (group.TransformKeyframes is null) return "Ink group transform keyframes must be a list.";
+            int previous = -1;
+            double min = double.PositiveInfinity, max = 0;
+            foreach (InkGroupTransformKeyframe key in group.TransformKeyframes)
+            {
+                if (key is null || key.Frame <= previous || key.Frame == int.MaxValue ||
+                    !InkGroupTransformKeyframes.IsValid(key.Transform))
+                    return "Ink group transform keyframes must have distinct, increasing timeline frames and valid transforms.";
+                previous = key.Frame;
+                min = Math.Min(min, key.Transform.Scale);
+                max = Math.Max(max, key.Transform.Scale);
+            }
+            scaleBounds[group.Id] = group.TransformKeyframes.Count == 0 ? (group.Scale, group.Scale) : (min, max);
+        }
+
+        foreach (InkLayerGroup group in groups)
+        {
             var visited = new HashSet<string>(StringComparer.Ordinal);
             InkLayerGroup? current = group;
-            double scale = 1;
+            double minimumScale = 1, maximumScale = 1;
             while (current is not null)
             {
                 if (!visited.Add(current.Id) || visited.Count > MaximumDepth)
                 {
                     return "Ink groups cannot contain cycles or exceed 32 levels.";
                 }
-                scale *= current.Scale;
+                var (min, max) = scaleBounds[current.Id];
+                minimumScale *= min;
+                maximumScale *= max;
                 if (current.ParentId is null)
                 {
                     break;
@@ -109,8 +130,11 @@ public static class InkLayerGrouping
                     return "Ink group parents must refer to existing groups.";
                 }
             }
-            if (scale is < (1d / 64) or > 64)
-                return "The combined ink group scale must be between 1/64 and 64.";
+            // Linear interpolation stays inside each group's key range, even when ancestors have different key times.
+            if (minimumScale < 1d / 64 || maximumScale > 64)
+                return minimumScale == maximumScale
+                    ? "The combined ink group scale must be between 1/64 and 64."
+                    : "The combined ink group scale range must stay between 1/64 and 64.";
         }
 
         return layers.Any(layer => layer.GroupId is not null && !lookup.ContainsKey(layer.GroupId))
@@ -145,7 +169,8 @@ public static class InkLayerGrouping
         InkLayerGroup old = groups[index];
         if (old.ParentId != replacement.ParentId || old.OffsetX != replacement.OffsetX ||
             old.OffsetY != replacement.OffsetY || old.Scale != replacement.Scale ||
-            old.RotationDegrees != replacement.RotationDegrees)
+            old.RotationDegrees != replacement.RotationDegrees ||
+            !old.TransformKeyframes.SequenceEqual(replacement.TransformKeyframes))
             RequireUnlocked(groups, layers, old.Id);
         var candidate = groups.ToList();
         candidate[index] = replacement;

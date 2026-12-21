@@ -12,6 +12,7 @@ public sealed partial class MainWindow
     {
         get
         {
+            if (InkLayerGroupSelector is null) return null;
             string? id = SelectedGroupId(InkLayerGroupSelector);
             return _inkLayerGroups.FirstOrDefault(group => group.Id == id);
         }
@@ -67,10 +68,36 @@ public sealed partial class MainWindow
         InkLayerGroupNameBox.Text = group?.Name ?? "";
         InkGroupProperties.Visibility = group is null ? Visibility.Collapsed : Visibility.Visible;
         InkGroupVisibilityButton.Content = group?.IsVisible == false ? "Show group" : "Hide group";
-        InkGroupXBox.Value = (group?.OffsetX ?? 0) * 100;
-        InkGroupYBox.Value = (group?.OffsetY ?? 0) * 100;
-        InkGroupAngleBox.Value = group?.RotationDegrees ?? 0;
-        InkGroupScaleBox.Value = (group?.Scale ?? 1) * 100;
+        UpdateInkGroupTransformControls(group);
+        InkTrackCanvas?.Invalidate();
+    }
+
+    private void UpdateInkGroupTransformControls(InkLayerGroup? group)
+    {
+        int frame = _playheadFramePosition;
+        bool animated = group is not null && group.TransformKeyframes.Count > 0;
+        InkGroupTransform value = group is null ? new(0, 0, 0, 1) : InkGroupTransformKeyframes.GetValue(group, frame);
+        InkGroupXBox.Value = value.OffsetX * 100;
+        InkGroupYBox.Value = value.OffsetY * 100;
+        InkGroupAngleBox.Value = value.RotationDegrees;
+        InkGroupScaleBox.Value = value.Scale * 100;
+        bool onKey = group is not null && InkGroupTransformKeyframes.IndexAtFrame(group, frame) >= 0;
+        ApplyInkGroupTransformButton.Content = animated ? "Set keyframe" : "Apply transform";
+        AddInkGroupKeyframeButton.Visibility = animated ? Visibility.Collapsed : Visibility.Visible;
+        RemoveInkGroupKeyframeButton.IsEnabled = onKey;
+        PreviousInkGroupKeyframeButton.IsEnabled = FindInkGroupKeyframe(group, next: false) is not null;
+        NextInkGroupKeyframeButton.IsEnabled = FindInkGroupKeyframe(group, next: true) is not null;
+        InkGroupKeyframeStatus.Text = !animated ? "Static transform" :
+            onKey ? $"Transform keyframe at frame {frame + 1}." : $"Animated transform at frame {frame + 1}.";
+    }
+
+    private InkGroupTransformKeyframe? FindInkGroupKeyframe(InkLayerGroup? group, bool next)
+    {
+        if (group is null || group.TransformKeyframes.Count == 0) return null;
+        int duration = InkTimeline.GetTotalExposureFrames(_frames);
+        return next
+            ? group.TransformKeyframes.Find(key => key.Frame > _playheadFramePosition && key.Frame < duration)
+            : group.TransformKeyframes.FindLast(key => key.Frame < _playheadFramePosition && key.Frame < duration);
     }
 
     private void InkLayerGroup_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -206,23 +233,53 @@ public sealed partial class MainWindow
 
     private void TransformInkGroup_Click(object sender, RoutedEventArgs e)
     {
+        PausePlayback();
         if (SelectedInkGroup is not { } group) return;
         bool reset = sender is Button { Tag: "reset" };
+        bool animate = group.TransformKeyframes.Count > 0 || sender is Button { Tag: "animate" };
+        int frame = _playheadFramePosition;
         InkLayerGroup updated = InkLayerGrouping.Clone(group);
-        updated.OffsetX = reset ? 0 : InkGroupXBox.Value / 100;
-        updated.OffsetY = reset ? 0 : InkGroupYBox.Value / 100;
-        updated.RotationDegrees = reset ? 0 : InkGroupAngleBox.Value;
-        updated.Scale = reset ? 1 : InkGroupScaleBox.Value / 100;
-        if (group.OffsetX == updated.OffsetX && group.OffsetY == updated.OffsetY &&
-            group.RotationDegrees == updated.RotationDegrees && group.Scale == updated.Scale)
+        InkGroupTransform value = reset ? new(0, 0, 0, 1) :
+            new(InkGroupXBox.Value / 100, InkGroupYBox.Value / 100, InkGroupAngleBox.Value, InkGroupScaleBox.Value / 100);
+        int currentKey = InkGroupTransformKeyframes.IndexAtFrame(group, frame);
+        if (animate ? currentKey >= 0 && group.TransformKeyframes[currentKey].Transform == value :
+            InkGroupTransformKeyframes.GetStaticValue(group) == value)
         {
             UpdateInkGroupControls();
             StatusText.Text = "Group transform is unchanged.";
             return;
         }
+        if (animate)
+            InkGroupTransformKeyframes.SetAtFrame(updated, frame, value);
+        else
+            InkGroupTransformKeyframes.SetStaticValue(updated, value);
+
         if (EditInkGroup(() => InkLayerGrouping.UpdateGroup(_inkLayerGroups, _inkLayers, updated),
-            reset ? "Group transform reset." : "Group transform applied."))
+            animate ? $"Group transform keyframe set at frame {frame + 1}." :
+                reset ? "Group transform reset." : "Group transform applied."))
             UpdateInkGroupControls();
+    }
+
+    private void RemoveInkGroupKeyframe_Click(object sender, RoutedEventArgs e)
+    {
+        PausePlayback();
+        if (SelectedInkGroup is not { } group) return;
+        InkLayerGroup updated = InkLayerGrouping.Clone(group);
+        if (!InkGroupTransformKeyframes.TryRemoveAtFrame(updated, _playheadFramePosition)) return;
+        if (EditInkGroup(() => InkLayerGrouping.UpdateGroup(_inkLayerGroups, _inkLayers, updated),
+            updated.TransformKeyframes.Count == 0 ? "Last keyframe removed; its transform is now static." :
+                "Group transform keyframe removed."))
+            UpdateInkGroupControls();
+    }
+
+    private void NavigateInkGroupKeyframe_Click(object sender, RoutedEventArgs e)
+    {
+        PausePlayback();
+        if (FindInkGroupKeyframe(SelectedInkGroup, sender is Button { Tag: "next" }) is { } key)
+        {
+            FinishActiveEdit();
+            SelectTimelineFrame(key.Frame);
+        }
     }
 
     private void OrderInkGroup_Click(object sender, RoutedEventArgs e)

@@ -7,9 +7,11 @@ namespace InkMotion.Tests;
 public sealed class InkColourSamplingTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Sample_NestedPlacement_TransformsOnlyGroupMembersAndHonoursParentVisibility(bool graph)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Sample_NestedPlacement_TransformsOnlyGroupMembersAndHonoursParentVisibility(bool graph, bool animated)
     {
         using var device = new CanvasDevice(true);
         var project = new EditorProject
@@ -23,8 +25,14 @@ public sealed class InkColourSamplingTests
                 LayerStrokes = new() { ["ink-2"] = [[new() { X = 0.2, Y = 0.5, BrushWidth = 12, BrushColour = 0xFF00FF00 }]] },
             }],
         };
+        if (animated)
+        {
+            project.InkLayerGroups[1].OffsetX = 0;
+            project.InkLayerGroups[1].TransformKeyframes =
+                [new(0, new(0, 0, 0, 1)), new(2, new(0.2, 0, 0, 1))];
+        }
         if (graph) project.CompositeGraph = InkCompositeGraphs.FromLayerStack(project.InkLayers);
-        uint Sample(int x, int y) => InkColourSampling.Sample(device, project, 0, 200, 100, x, y);
+        uint Sample(int x, int y) => InkColourSampling.Sample(device, project, 0, 200, 100, x, y, 1 / project.FrameRate);
 
         Assert.Equal(0xFFFF0000u, Sample(100, 80));
         Assert.Equal(0u, Sample(100, 50));

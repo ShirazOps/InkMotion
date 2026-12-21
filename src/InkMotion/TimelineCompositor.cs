@@ -574,7 +574,7 @@ public static partial class TimelineCompositor
         }
 
         double seconds = timelineSeconds ?? InkTimeline.GetStartFramePosition(project.Frames, frameIndex) / project.FrameRate;
-        InkGroupLayout layout = InkGroupLayout.Resolve(project.InkLayerGroups, width, height);
+        InkGroupLayout layout = InkGroupLayout.Resolve(project.InkLayerGroups, width, height, seconds * project.FrameRate);
         foreach (InkLayerProject layer in project.InkLayers.Where(layout.IsVisible))
         {
             if (!InkObjectMotion.IsVisible(layer.ObjectTracking, seconds) ||
@@ -656,8 +656,8 @@ public static partial class TimelineCompositor
         }
 
         Matrix3x2 drawingTransform = contentTransform ?? Matrix3x2.Identity;
-        InkGroupLayout layout = InkGroupLayout.Resolve(project.InkLayerGroups, width, height);
         double seconds = timelineSeconds ?? InkTimeline.GetStartFramePosition(project.Frames, frameIndex) / project.FrameRate;
+        InkGroupLayout layout = InkGroupLayout.Resolve(project.InkLayerGroups, width, height, seconds * project.FrameRate);
         if (project.CompositeGraph is { Enabled: true } graph)
         {
             return CompositeGraphFrame(device, background, targetWidth, targetHeight, project, graph, frameIndex,
@@ -932,7 +932,8 @@ public static partial class TimelineCompositor
         int frameIndex, float width, float height, double seconds, Color tint)
     {
         if (!layer.IsVisible) return;
-        DrawInGroup(session, InkGroupLayout.Resolve(project.InkLayerGroups, width, height)[layer.GroupId], () =>
+        DrawInGroup(session, InkGroupLayout.Resolve(project.InkLayerGroups, width, height,
+            seconds * project.FrameRate)[layer.GroupId], () =>
         {
             if (layer.IsHoldout) InkAutoMattes.Draw(session, layer.AutoMatte, project.VideoTracks, seconds, width, height, tint);
             if (!InkObjectMotion.IsVisible(layer.ObjectTracking, seconds) ||

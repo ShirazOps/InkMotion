@@ -5,6 +5,120 @@ namespace InkMotion.Tests;
 
 public sealed class InkLayerGroupingTests
 {
+    [Theory]
+    [InlineData(0, -0.5, 0.25, -180, 0.5)]
+    [InlineData(2, -0.5, 0.25, -180, 0.5)]
+    [InlineData(3.5, -0.125, -0.125, 0, 1.25)]
+    [InlineData(5, 0.25, -0.5, 180, 2)]
+    [InlineData(10, 0.25, -0.5, 180, 2)]
+    public void GetValue_AnimatedGroup_InterpolatesAndHolds(
+        double frame, double offsetX, double offsetY, double rotation, double scale)
+    {
+        var group = new InkLayerGroup
+        {
+            TransformKeyframes = [new(2, new(-0.5, 0.25, -180, 0.5)), new(5, new(0.25, -0.5, 180, 2))],
+        };
+
+        Assert.Equal(new InkGroupTransform(offsetX, offsetY, rotation, scale), InkGroupTransformKeyframes.GetValue(group, frame));
+    }
+
+    [Fact]
+    public void Resolve_AnimatedAncestors_ComposeAtTheSameFrame()
+    {
+        InkLayerGroup[] groups =
+        [
+            new() { Id = "child", ParentId = "parent",
+                TransformKeyframes = [new(2, new(0, 0, 0, 1)), new(6, new(0.2, 0, 0, 1))] },
+            new() { Id = "parent",
+                TransformKeyframes = [new(0, new(0, 0, 0, 1)), new(8, new(0, -0.2, 180, 2))] },
+        ];
+
+        InkGroupPlacement placement = InkGroupLayout.Resolve(groups, 200, 100, frame: 4)["child"];
+        Vector2 screen = Vector2.Transform(new(100, 50), placement.Transform);
+        Assert.True(Vector2.Distance(new(100, 70), screen) < 0.001);
+        Assert.True(placement.TryMapToLayer(screen, 200, 100, out Vector2 local));
+        Assert.True(Vector2.Distance(new(100, 50), local) < 0.001);
+    }
+
+    [Fact]
+    public void Deserialise_Version99Group_PreservesStaticTransform()
+    {
+        EditorProject restored = EditorProjectSerialiser.Deserialise("""
+            {"Version":99,"InkLayerGroups":[{"Id":"group","OffsetX":0.25,"RotationDegrees":90,"Scale":2}]}
+            """);
+
+        InkLayerGroup group = Assert.Single(restored.InkLayerGroups);
+        Assert.Empty(group.TransformKeyframes);
+        Assert.Equal(new InkGroupTransform(0.25, 0, 90, 2), InkGroupTransformKeyframes.GetValue(group, 48));
+    }
+
+    [Fact]
+    public void SetAtFrame_DeserialisedGroup_DoesNotChangeSnapshotOrDuplicateKeys()
+    {
+        var project = new EditorProject
+        {
+            InkLayerGroups = [new() { Id = "group", TransformKeyframes = [new(4, new(0.25, 0, 60, 2))] }],
+        };
+        EditorProject restored = EditorProjectSerialiser.Deserialise(EditorProjectSerialiser.Serialise(project));
+        EditorProject snapshot = CompoundTimelines.Clone(restored);
+        InkLayerGroup group = Assert.Single(restored.InkLayerGroups);
+
+        InkGroupTransformKeyframes.SetAtFrame(group, 2, new(0, 0, 0, 1));
+        InkGroupTransformKeyframes.SetAtFrame(group, 4, new(0.5, 0, 90, 1));
+
+        Assert.Equal(new[] { 2, 4 }, group.TransformKeyframes.Select(key => key.Frame));
+        Assert.Equal(0.5, group.TransformKeyframes[1].Transform.OffsetX);
+        Assert.Equal(new InkGroupTransformKeyframe(4, new(0.25, 0, 60, 2)),
+            Assert.Single(snapshot.InkLayerGroups[0].TransformKeyframes));
+    }
+
+    [Fact]
+    public void UpdateGroup_TransformKeyChangeWithLockedDescendant_IsRefused()
+    {
+        List<InkLayerGroup> groups = [new() { Id = "parent" }, new() { Id = "child", ParentId = "parent" }];
+        InkLayerGroup edited = InkLayerGrouping.Clone(groups[0]);
+        InkGroupTransformKeyframes.SetAtFrame(edited, 5, new(0.5, 0, 0, 1));
+
+        Assert.Throws<InvalidOperationException>(() =>
+            InkLayerGrouping.UpdateGroup(groups, new[] { new InkLayerProject { GroupId = "child", IsLocked = true } }, edited));
+        Assert.Empty(groups[0].TransformKeyframes);
+    }
+
+    [Fact]
+    public void Validate_NestedAnimatedScaleOutsideSafeRange_IsRefused()
+    {
+        InkLayerGroup[] groups =
+        [
+            new() { Id = "parent", Scale = 8 },
+            new() { Id = "child", ParentId = "parent", TransformKeyframes = [new(0, new(0, 0, 0, 1)), new(3, new(0, 0, 0, 9))] },
+        ];
+
+        Assert.Contains("combined ink group scale range", InkLayerGrouping.Validate(groups, []));
+    }
+
+    [Fact]
+    public void TryRemoveAtFrame_FinalKey_KeepsItsPoseAsTheStaticTransform()
+    {
+        var pose = new InkGroupTransform(0.5, 0, 45, 2);
+        var group = new InkLayerGroup { TransformKeyframes = [new(4, pose)] };
+
+        Assert.True(InkGroupTransformKeyframes.TryRemoveAtFrame(group, 4));
+        Assert.Empty(group.TransformKeyframes);
+        Assert.Equal(pose, InkGroupTransformKeyframes.GetValue(group, 0));
+    }
+
+    [Fact]
+    public void Deserialise_DuplicateTransformKeyframes_IsRefused()
+    {
+        string json = EditorProjectSerialiser.Serialise(new EditorProject
+        {
+            InkLayerGroups = [new() { TransformKeyframes = [new(4, new(0, 0, 0, 1)), new(5, new(0.5, 0, 0, 1))] }],
+        });
+
+        Assert.Throws<InvalidDataException>(() =>
+            EditorProjectSerialiser.Deserialise(json.Replace("\"Frame\": 5", "\"Frame\": 4", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public void NestedGroupsRoundTripAndCloneWithoutSharing()
     {

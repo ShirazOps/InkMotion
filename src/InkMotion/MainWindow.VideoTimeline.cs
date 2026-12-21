@@ -1262,10 +1262,10 @@ public sealed partial class MainWindow
             DrawVideoComposition(sender, session, seconds, width, height, hdrPreview: hdrPreview);
             if (_workspace == "Ink" && !_isPlaying && !IsOriginalPreview)
             {
-                InkGroupLayout layout = InkGroupLayout.Resolve(project.InkLayerGroups, width, height);
+                InkGroupLayout layout = InkGroupLayout.Resolve(project.InkLayerGroups, width, height, seconds * project.FrameRate);
                 TimelineCompositor.DrawInGroup(session, layout[CurrentInkLayer.GroupId], () =>
                     DrawInkGuides(session, width, height));
-                DrawInkOnionSkins(session, width, height, project, layout);
+                DrawInkOnionSkins(session, width, height, project);
             }
             if (!hasBlendModes)
             {

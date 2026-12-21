@@ -1954,7 +1954,8 @@ public sealed partial class MainWindow : Window
     }
 
     private InkGroupPlacement CurrentGroupPlacement() =>
-        InkGroupLayout.Resolve(_inkLayerGroups, (float)InkSurface.ActualWidth, (float)InkSurface.ActualHeight)[CurrentInkLayer.GroupId];
+        InkGroupLayout.Resolve(_inkLayerGroups, (float)InkSurface.ActualWidth, (float)InkSurface.ActualHeight,
+            _playheadFramePosition)[CurrentInkLayer.GroupId];
 
     private bool TryGetLayerPoint(InkGroupPlacement group, Point point, out Point local)
     {
@@ -2274,7 +2275,7 @@ public sealed partial class MainWindow : Window
     }
 
     private void DrawInkOnionSkins(CanvasDrawingSession session, float width, float height,
-        EditorProject project, InkGroupLayout layout)
+        EditorProject project)
     {
         if (OnionSkinToggle?.IsChecked != true)
         {
@@ -2288,6 +2289,8 @@ public sealed partial class MainWindow : Window
             _onionPreviousCount, _onionNextCount, opacity, OnionFalloffSlider?.Value ?? 1))
         {
             uint? colour = originalColours ? null : guide.IsPrevious ? 0xFF00BFFFu : 0xFFFF69B4u;
+            int guideFrame = InkTimeline.GetStartFramePosition(_frames, guide.FrameIndex);
+            InkGroupLayout layout = InkGroupLayout.Resolve(project.InkLayerGroups, width, height, guideFrame);
             foreach (InkLayerProject layer in project.InkLayers.Where(layout.IsVisible))
             {
                 if (!InkObjectMotion.IsVisible(layer.ObjectTracking, seconds) ||
@@ -2300,7 +2303,7 @@ public sealed partial class MainWindow : Window
                     InkObjectMotion.Draw(session, layer.ObjectTracking, seconds, width, height, drawing =>
                         TimelineCompositor.DrawInkStrokes(drawing,
                             InkCharacterRigs.Strokes(project, guide.FrameIndex, layer,
-                                InkTimeline.GetStartFramePosition(_frames, guide.FrameIndex) / _frameRate, width, height),
+                                guideFrame / _frameRate, width, height),
                             point => ToColour(colour ?? point.BrushColour), width, height, 1, layer.Opacity * guide.Opacity)));
             }
 
@@ -2443,7 +2446,8 @@ public sealed partial class MainWindow : Window
 
         if (index == _selectedFrameIndex)
         {
-            if (CurrentFrame.TextOverlays.Any(text => text.ObjectTracking is { Enabled: true }))
+            if (CurrentFrame.TextOverlays.Any(text => text.ObjectTracking is { Enabled: true }) ||
+                (!_isPlaying && _inkLayerGroups.Any(group => group.TransformKeyframes.Count > 0)))
             {
                 RenderCurrentInk();
             }
@@ -3122,6 +3126,11 @@ public sealed partial class MainWindow : Window
     private void UpdateFrameReadout()
     {
         FrameReadout.Text = $"F {_playheadFramePosition + 1:000} · C{CurrentFrame.Number:000}";
+        if (!_isPlaying && InkGroupKeyframeStatus is not null && SelectedInkGroup is { } group &&
+            group.TransformKeyframes.Count > 0)
+        {
+            UpdateInkGroupTransformControls(group);
+        }
         bool wasRestoringProject = _isRestoringProject;
         if (ExposureFramesBox.FocusState == Microsoft.UI.Xaml.FocusState.Unfocused)
         {
