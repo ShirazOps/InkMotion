@@ -161,6 +161,7 @@ public sealed partial class MainWindow
 
     private void RestoreVideoTracks(IEnumerable<TimelineTrackProject> tracks)
     {
+        _compoundTrackSelection.Clear();
         DisposeCompoundPreviewRenderers();
         DisposePreviewVideoFrameSources();
         _unavailablePreviewVideoSources.Clear();
@@ -2842,6 +2843,7 @@ public sealed partial class MainWindow
 
     private void RefreshVideoTrackHeaders()
     {
+        _compoundTrackSelection.RemoveWhere(id => !_videoTracks.Any(track => track.Id == id));
         VideoTrackHeadersPanel.Children.Clear();
         VideoTrackHeadersPanel.Children.Add(new Border { Height = TimelineRulerHeight });
         TimelineTrackProject? selected = SelectedTimelineTrack;
@@ -2860,7 +2862,7 @@ public sealed partial class MainWindow
                     : Color.FromArgb(255, 0x22, 0x26, 0x2E)),
             };
             header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            for (int column = 0; column < 3; column++)
+            for (int column = 0; column < 4; column++)
             {
                 header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             }
@@ -2893,6 +2895,25 @@ public sealed partial class MainWindow
                 AddTrackToggle(header, 3, track.IsMuted ? "\uE74F" : "\uE767", track.IsMuted ? $"Unmute {track.Name}" : $"Mute {track.Name}", track.IsMuted ? "unmuted" : "muted", trackId, item => item.IsMuted = !item.IsMuted);
             }
 
+            var compoundSelection = new CheckBox
+            {
+                MinWidth = 28,
+                Width = 28,
+                Padding = new Thickness(0),
+                VerticalAlignment = VerticalAlignment.Center,
+                IsChecked = _compoundTrackSelection.Contains(trackId),
+            };
+            string selectionLabel = $"Select {track.Name} for compound creation";
+            ToolTipService.SetToolTip(compoundSelection, selectionLabel);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(compoundSelection, selectionLabel);
+            compoundSelection.Click += (_, _) =>
+            {
+                if (compoundSelection.IsChecked == true) _compoundTrackSelection.Add(trackId);
+                else _compoundTrackSelection.Remove(trackId);
+                UpdateCompoundCreationButton();
+            };
+            Grid.SetColumn(compoundSelection, 4);
+            header.Children.Add(compoundSelection);
             VideoTrackHeadersPanel.Children.Add(header);
         }
     }
@@ -3347,7 +3368,7 @@ public sealed partial class MainWindow
         ToolbarSplitButton.IsEnabled = editableClip;
         ToolbarDuplicateButton.IsEnabled = editableClip;
         ToolbarRippleDeleteButton.IsEnabled = editableClip;
-        CreateCompoundButton.IsEnabled = editableClip && !_switchingCompound;
+        UpdateCompoundCreationButton();
         bool selectedCompound = selected is { Track.Kind: TimelineTrackKind.Compound };
         OpenCompoundButton.Visibility = selectedCompound ? Visibility.Visible : Visibility.Collapsed;
         OpenCompoundButton.IsEnabled = selectedCompound && editableClip && !_switchingCompound;

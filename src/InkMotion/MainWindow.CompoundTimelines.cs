@@ -7,6 +7,7 @@ public sealed partial class MainWindow
 {
     private readonly Stack<CompoundEditContext> _compoundContexts = [];
     private readonly List<CompoundPlayback> _compoundPlayback = [];
+    private readonly HashSet<string> _compoundTrackSelection = new(StringComparer.Ordinal);
     private CancellationTokenSource? _compoundPreparation;
     private bool _compoundWindowClosed;
     private bool _switchingCompound;
@@ -168,32 +169,49 @@ public sealed partial class MainWindow
 
     private void CreateCompound_Click(object sender, RoutedEventArgs e)
     {
-        if (_switchingCompound || SelectedTimelineClip is not { } selected)
+        if (_switchingCompound)
         {
             return;
         }
 
+        string[] trackIds = _compoundTrackSelection.Count > 0
+            ? _compoundTrackSelection.ToArray()
+            : SelectedTimelineClip is { } selected ? [selected.Track.Id] : [];
+        if (trackIds.Length == 0) return;
+
         PausePlayback();
         FinishActiveEdit();
         EditorProject snapshot = CreateProjectSnapshot();
-        string? error = CompoundTimelines.TryCreateTrack(
-            snapshot, selected.Track.Id, _compoundContexts.Count, out TimelineTrackProject? compound);
+        string? error = CompoundTimelines.TryCreateTracks(
+            snapshot, trackIds, _compoundContexts.Count, out TimelineTrackProject? compound);
         if (error is not null || compound is null)
         {
             StatusText.Text = error ?? "Could not create the compound timeline.";
             return;
         }
 
-        int index = _videoTracks.IndexOf(selected.Track);
+        int index = _videoTracks.FindIndex(track => track.Id == compound.Id);
         BeginEdit();
-        _videoTracks[index] = compound;
+        _videoTracks.RemoveRange(index, trackIds.Length);
+        _videoTracks.Insert(index, compound);
+        _compoundTrackSelection.Clear();
         _selectedTimelineTrackId = compound.Id;
         _selectedTimelineClipId = compound.Clips[0].Id;
         MarkEditChanged();
         CommitEdit();
         RefreshVideoTimeline();
         SeekToCurrentFrame();
-        StatusText.Text = "Track converted to a compound. Select Open compound to edit its timeline.";
+        StatusText.Text = trackIds.Length == 1
+            ? "Track converted to a compound. Select Open compound to edit its timeline."
+            : $"{trackIds.Length} tracks converted to one compound. Select Open compound to edit its timeline.";
+    }
+
+    private void UpdateCompoundCreationButton()
+    {
+        int count = _compoundTrackSelection.Count;
+        CreateCompoundButton.Content = count > 1 ? $"Compound tracks ({count})" : "Compound track";
+        CreateCompoundButton.IsEnabled = !_switchingCompound &&
+            (count > 0 || SelectedTimelineClip is { Track.IsLocked: false });
     }
 
     private async void OpenCompound_Click(object sender, RoutedEventArgs e)

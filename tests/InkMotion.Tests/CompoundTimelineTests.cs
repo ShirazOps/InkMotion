@@ -127,6 +127,192 @@ public sealed class CompoundTimelineTests
     }
 
     [Fact]
+    public void CreateTracks_RoundTripsPlacementClipEditsAndSharedRoute()
+    {
+        var bus = new AudioBusProject { GainDecibels = -6 };
+        var video = new TimelineTrackProject
+        {
+            AudioBusId = bus.Id,
+            IsVisible = false,
+            Clips =
+            [
+                new() { StartFrame = 49, SourcePath = @"C:\media\a.mp4", SourceInSeconds = 1, SourceOutSeconds = 2,
+                    SourceDurationSeconds = 4, Exposure = 0.3 },
+                new() { StartFrame = 73, SourcePath = @"C:\media\b.mp4", SourceInSeconds = 1, SourceOutSeconds = 2,
+                    SourceDurationSeconds = 4 },
+            ],
+        };
+        Assert.True(VideoTransitions.TrySetCrossDissolve(video, video.Clips[1], 0.5, FrameRate));
+        TimelineTrackProject ink = CompoundTrack(InkProject(0xFFFF0000, fullWidth: false), startFrame: 121);
+        ink.AudioBusId = bus.Id;
+        ink.IsMuted = true;
+        var original = new EditorProject { AudioBuses = [bus], VideoTracks = [video, ink] };
+
+        Assert.Null(CompoundTimelines.TryCreateTracks(original, [ink.Id, video.Id], 0, out TimelineTrackProject? compound));
+        Assert.NotNull(compound);
+        var grouped = new EditorProject { AudioBuses = [bus], VideoTracks = [compound] };
+        EditorProject restored = EditorProjectSerialiser.Deserialise(EditorProjectSerialiser.Serialise(grouped));
+
+        TimelineTrackProject parent = Assert.Single(restored.VideoTracks);
+        Assert.Equal(video.Id, parent.Id);
+        Assert.Equal(bus.Id, parent.AudioBusId);
+        Assert.True(parent.IsVisible);
+        Assert.False(parent.IsMuted);
+        TimelineClipProject clip = Assert.Single(parent.Clips);
+        Assert.Equal(49, clip.StartFrame);
+        Assert.Equal(4, clip.DurationSeconds, 6);
+        TimelineTrackProject[] inner = clip.NestedProject!.VideoTracks.ToArray();
+        Assert.Equal(new[] { video.Id, ink.Id }, inner.Select(track => track.Id));
+        Assert.False(inner[0].IsVisible);
+        Assert.True(inner[1].IsMuted);
+        Assert.All(inner, track => Assert.Null(track.AudioBusId));
+        Assert.Equal(new[] { 1, 25 }, inner[0].Clips.Select(item => item.StartFrame));
+        Assert.Equal(73, inner[1].Clips[0].StartFrame);
+        Assert.Equal(video.Clips[0].Id, inner[0].Clips[0].Id);
+        Assert.Equal(video.Clips[0].SourcePath, inner[0].Clips[0].SourcePath);
+        Assert.Equal(1, inner[0].Clips[0].SourceInSeconds);
+        Assert.Equal(2, inner[0].Clips[0].SourceOutSeconds);
+        Assert.Equal(0.3, inner[0].Clips[0].Exposure);
+        Assert.NotNull(VideoTransitions.GetAt(inner[0], 1, FrameRate));
+        Assert.Single(inner[1].Clips[0].NestedProject!.Frames[0].Strokes);
+        Assert.Equal(49, video.Clips[0].StartFrame);
+        Assert.Equal(bus.Id, video.AudioBusId);
+    }
+
+    [Fact]
+    public void CreateTracks_CompositesInProjectOrderAndKeepsGapsTransparent()
+    {
+        TimelineTrackProject top = CompoundTrack(InkProject(0xFFFF0000, fullWidth: false), startFrame: 25);
+        TimelineTrackProject bottom = CompoundTrack(InkProject(0xFF0000FF, fullWidth: true), startFrame: 37);
+        TimelineTrackProject background = CompoundTrack(InkProject(0xFF0000FF, fullWidth: true), duration: 5);
+        var original = new EditorProject { VideoTracks = [top, bottom, background] };
+        Assert.Null(CompoundTimelines.TryCreateTracks(original, [bottom.Id, top.Id], 0, out TimelineTrackProject? compound));
+        var grouped = new EditorProject { VideoTracks = [compound!, background] };
+        var profile = VideoExportProfile.Create(64, 64, FrameRate);
+        using var device = new CanvasDevice(true);
+        using var before = new VideoExporter.FrameRenderer(device,
+            new(original, profile, VideoExportCodec.H264, string.Empty, 64), []);
+        using var after = new VideoExporter.FrameRenderer(device,
+            new(grouped, profile, VideoExportCodec.H264, string.Empty, 64), []);
+        using var preview = new VideoExporter.FrameRenderer(device,
+            new(grouped, profile, VideoExportCodec.H264, string.Empty, 64), [], previewSdr: true);
+
+        foreach (double seconds in new[] { 0.5, 1.25, 1.75, 2.25, 2.75 })
+        {
+            byte[] expected = before.RenderSurface(seconds, transparent: true).GetPixelBytes();
+            Assert.Equal(expected, after.RenderSurface(seconds, transparent: true).GetPixelBytes());
+            Assert.Equal(expected, preview.RenderSurface(seconds, transparent: true).GetPixelBytes());
+        }
+        byte[] overlap = after.RenderSurface(1.75, transparent: true).GetPixelBytes();
+        AssertPixel(overlap, 16, 32, red: 255, blue: 0);
+        AssertPixel(overlap, 48, 32, red: 0, blue: 255);
+    }
+
+    [Fact]
+    public void CreateTracks_KeepsAudioOnLiveSharedBus()
+    {
+        string input = Path.Combine(Path.GetTempPath(), $"inkmotion-grouped-{Guid.NewGuid():N}.wav");
+        try
+        {
+            using (var writer = new WaveFileWriter(input, WaveFormat.CreateIeeeFloatWaveFormat(48000, 1)))
+            {
+                for (int frame = 0; frame < 48000; frame++) writer.WriteSample(0.25f);
+            }
+
+            var bus = new AudioBusProject { GainDecibels = -6, Solo = true };
+            EditorProject AudioProject() => new()
+            {
+                AudioMixLayout = AudioChannelLayout.Mono,
+                AudioTracks = [new() { AudioPath = input }],
+            };
+            TimelineTrackProject first = CompoundTrack(AudioProject(), startFrame: 25);
+            TimelineTrackProject second = CompoundTrack(AudioProject(), startFrame: 37);
+            first.AudioBusId = second.AudioBusId = bus.Id;
+            second.IsMuted = true;
+            var original = new EditorProject
+            {
+                AudioMixLayout = AudioChannelLayout.Mono, AudioBuses = [bus], VideoTracks = [first, second],
+            };
+            Assert.Null(CompoundTimelines.TryCreateTracks(original, [first.Id, second.Id], 0, out TimelineTrackProject? compound));
+            var grouped = new EditorProject
+            {
+                AudioMixLayout = AudioChannelLayout.Mono, AudioBuses = [bus], VideoTracks = [compound!],
+            };
+
+            using var before = new ExportAudioMixer(original, 48000);
+            using var after = new ExportAudioMixer(grouped, 48000);
+            var expected = new float[48000 * 3];
+            var actual = new float[expected.Length];
+            Assert.Equal(expected.Length, before.Read(expected, 0, expected.Length));
+            Assert.Equal(actual.Length, after.Read(actual, 0, actual.Length));
+            Assert.InRange(expected[84000], 0.12f, 0.13f);
+            Assert.Equal(0, expected[108000]);
+            Assert.Equal(expected, actual);
+
+            bus.Muted = true;
+            using var muted = new ExportAudioMixer(grouped, 48000);
+            Assert.Equal(actual.Length, muted.Read(actual, 0, actual.Length));
+            Assert.All(actual, sample => Assert.Equal(0, sample));
+        }
+        finally
+        {
+            File.Delete(input);
+        }
+    }
+
+    [Theory]
+    [InlineData("missing", "unlocked tracks")]
+    [InlineData("duplicate", "unlocked tracks")]
+    [InlineData("locked", "unlocked tracks")]
+    [InlineData("empty", "at least one clip")]
+    [InlineData("separated", "adjacent")]
+    [InlineData("route", "same audio destination")]
+    [InlineData("linked", "Unlink audio")]
+    [InlineData("tracking", "tracking")]
+    [InlineData("matte", "mattes")]
+    [InlineData("multicamera", "multicamera")]
+    public void CreateTracks_RejectsIncompatibleSelectionWithoutMutation(string condition, string expected)
+    {
+        var first = new TimelineTrackProject
+        {
+            Clips = [new() { SourcePath = @"C:\media\a.mp4", SourceDurationSeconds = 2 }],
+        };
+        var second = new TimelineTrackProject
+        {
+            Clips = [new() { SourcePath = @"C:\media\b.mp4", SourceDurationSeconds = 2 }],
+        };
+        var project = new EditorProject { VideoTracks = [first, second] };
+        string[] ids = [first.Id, second.Id];
+        string source = second.Clips[0].Id;
+        switch (condition)
+        {
+            case "missing": ids[1] = "missing"; break;
+            case "duplicate": ids[1] = first.Id; break;
+            case "locked": second.IsLocked = true; break;
+            case "empty": second.Clips.Clear(); break;
+            case "separated": project.VideoTracks.Insert(1, new()); break;
+            case "route":
+                var bus = new AudioBusProject();
+                project.AudioBuses.Add(bus);
+                second.AudioBusId = bus.Id;
+                break;
+            case "linked": project.AudioTracks.Add(new() { LinkedVideoClipId = source }); break;
+            case "tracking":
+                project.VideoTracks.Add(new() { Kind = TimelineTrackKind.Text,
+                    Clips = [new() { ObjectTracking = new() { SourceClipId = source } }] });
+                break;
+            case "matte": project.InkLayers[0].AutoMatte = new() { SourceClipId = source }; break;
+            case "multicamera": project.VideoMulticamGroups.Add(new() { Angles = [new() { TrackId = second.Id }] }); break;
+        }
+        TimelineTrackProject[] original = project.VideoTracks.ToArray();
+
+        Assert.Contains(expected, CompoundTimelines.TryCreateTracks(project, ids, 0, out TimelineTrackProject? compound));
+
+        Assert.Null(compound);
+        Assert.Equal(original, project.VideoTracks);
+    }
+
+    [Fact]
     public void SplittingAndTrimming_PreserveTheNestedSourceRange()
     {
         TimelineTrackProject track = CompoundTrack(new(), startFrame: 25, sourceIn: 0.5, duration: 2.5, sourceDuration: 3);

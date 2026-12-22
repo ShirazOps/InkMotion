@@ -95,24 +95,39 @@ public static class CompoundTimelines
     }
 
     public static string? TryCreateTrack(
-        EditorProject project, string trackId, int ancestorDepth, out TimelineTrackProject? compoundTrack)
+        EditorProject project, string trackId, int ancestorDepth, out TimelineTrackProject? compoundTrack) =>
+        TryCreateTracks(project, [trackId], ancestorDepth, out compoundTrack);
+
+    public static string? TryCreateTracks(
+        EditorProject project, string[] trackIds, int ancestorDepth,
+        out TimelineTrackProject? compoundTrack)
     {
         ArgumentNullException.ThrowIfNull(project);
+        ArgumentNullException.ThrowIfNull(trackIds);
         compoundTrack = null;
-        TimelineTrackProject? track = project.VideoTracks.FirstOrDefault(item => item.Id == trackId);
-        if (track is null || track.IsLocked || track.Clips.Count == 0)
+        var ids = trackIds.ToHashSet(StringComparer.Ordinal);
+        List<TimelineTrackProject> tracks = project.VideoTracks.Where(track => ids.Contains(track.Id)).ToList();
+        if (tracks.Count == 0 || tracks.Count != trackIds.Length || tracks.Count != ids.Count ||
+            tracks.Any(track => track.IsLocked || track.Clips.Count == 0))
         {
-            return "Select an unlocked track containing at least one clip.";
+            return "Select unlocked tracks containing at least one clip each.";
         }
 
-        if (project.VideoMulticamGroups.Any(group => group.Angles.Any(angle => angle.TrackId == track.Id)))
+        TimelineTrackProject firstTrack = tracks[0];
+        if (project.VideoTracks.IndexOf(tracks[^1]) - project.VideoTracks.IndexOf(firstTrack) + 1 != tracks.Count)
         {
-            return "Remove this track from its multicamera group before creating a compound.";
+            return "Select adjacent tracks to preserve their stacking order.";
         }
 
-        var clipIds = track.Clips.Select(clip => clip.Id).ToHashSet(StringComparer.Ordinal);
+        if (project.VideoMulticamGroups.Any(group => group.Angles.Any(angle => ids.Contains(angle.TrackId))))
+        {
+            return "Remove the selected tracks from their multicamera groups before creating a compound.";
+        }
+
+        var clips = tracks.SelectMany(track => track.Clips.Select(clip => new TimelineClipLocation(track, clip))).ToList();
+        var clipIds = clips.Select(location => location.Clip.Id).ToHashSet(StringComparer.Ordinal);
         bool hasDependentTracking =
-            track.Clips.Any(clip => clip.ObjectTracking is not null) ||
+            clips.Any(location => location.Clip.ObjectTracking is not null) ||
             project.VideoTracks.SelectMany(item => item.Clips)
                 .Any(clip => clip.ObjectTracking is { } tracking && clipIds.Contains(tracking.SourceClipId)) ||
             project.InkLayers.Any(layer =>
@@ -123,51 +138,64 @@ public static class CompoundTimelines
         if (hasDependentTracking ||
             project.AudioTracks.Any(audio => audio.LinkedVideoClipId is string id && clipIds.Contains(id)))
         {
-            return "Unlink audio and clear tracking or automatic mattes that reference this track before creating a compound.";
+            return "Unlink audio and clear tracking or automatic mattes that reference the selected tracks before creating a compound.";
         }
 
-        int firstFrame = track.Clips.Min(clip => clip.StartFrame);
+        // Keep the shared destination in the parent so its bus chain, effects, mute and solo remain live.
+        string?[] audioRoutes = tracks.Where(track => track.Kind is TimelineTrackKind.Video or TimelineTrackKind.Compound)
+            .Select(track => track.AudioBusId).Distinct(StringComparer.Ordinal).ToArray();
+        if (audioRoutes.Length > 1)
+        {
+            return "Select video and compound tracks routed to the same audio destination.";
+        }
+
+        int firstFrame = clips.Min(location => location.Clip.StartFrame);
         double start = VideoTimelineEditing.FrameToSeconds(firstFrame, project.FrameRate);
-        double end = track.Clips.Max(clip => VideoTimelineEditing.GetEndSeconds(clip, track.Kind, project.FrameRate));
+        double end = clips.Max(location => VideoTimelineEditing.GetEndSeconds(location.Clip, location.Track.Kind, project.FrameRate));
         double duration = end - start;
-        if (track.Clips.Any(clip => VideoTimelineEditing.GetDurationSeconds(clip, track.Kind) <= 0) ||
+        if (clips.Any(location => VideoTimelineEditing.GetDurationSeconds(location.Clip, location.Track.Kind) <= 0) ||
             !double.IsFinite(duration) || duration < 1 / project.FrameRate - 1e-8 ||
             duration > MaximumDurationSeconds)
         {
             return "Every clip needs a known duration; the compound must span at least one frame and no more than 24 hours.";
         }
 
-        TimelineTrackProject innerTrack = VideoTimelineEditing.Clone(track);
-        innerTrack.IsVisible = true;
-        innerTrack.IsLocked = false;
-        innerTrack.IsMuted = false;
-        innerTrack.AudioBusId = null;
-        foreach (TimelineClipProject clip in innerTrack.Clips)
-        {
-            clip.StartFrame -= firstFrame - 1;
-        }
-
+        bool singleTrack = tracks.Count == 1;
         var nested = new EditorProject
         {
             FrameRate = project.FrameRate,
             CanvasSize = project.CanvasSize,
             Colour = project.Colour,
             AudioMixLayout = project.AudioMixLayout,
-            VideoTracks = [innerTrack],
+            VideoTracks = tracks.Select(VideoTimelineEditing.Clone).ToList(),
         };
+        foreach (TimelineTrackProject innerTrack in nested.VideoTracks)
+        {
+            if (singleTrack)
+            {
+                innerTrack.IsVisible = true;
+                innerTrack.IsMuted = false;
+            }
+            innerTrack.AudioBusId = null;
+            foreach (TimelineClipProject clip in innerTrack.Clips)
+            {
+                clip.StartFrame -= firstFrame - 1;
+            }
+        }
         if (ancestorDepth + 1 + Depth(nested) > MaximumDepth)
         {
             return $"Compound timelines can be nested at most {MaximumDepth} levels deep.";
         }
 
+        string name = singleTrack ? firstTrack.Name : "Compound timeline";
         compoundTrack = new TimelineTrackProject
         {
-            Id = track.Id,
+            Id = firstTrack.Id,
             Kind = TimelineTrackKind.Compound,
-            Name = track.Name,
-            IsVisible = track.IsVisible,
-            IsMuted = track.IsMuted,
-            AudioBusId = track.AudioBusId,
+            Name = name,
+            IsVisible = !singleTrack || firstTrack.IsVisible,
+            IsMuted = singleTrack && firstTrack.IsMuted,
+            AudioBusId = audioRoutes.FirstOrDefault(),
             Clips =
             [
                 new TimelineClipProject
@@ -175,7 +203,7 @@ public static class CompoundTimelines
                     StartFrame = firstFrame,
                     SourceDurationSeconds = duration,
                     DurationSeconds = duration,
-                    NestedName = track.Name,
+                    NestedName = name,
                     NestedProject = nested,
                 },
             ],
