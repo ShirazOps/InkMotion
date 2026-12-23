@@ -37,7 +37,7 @@ internal sealed class TimelineVideoFrameSource : IDisposable
         IReadOnlyList<VideoRollingShutterKeyframe>? rollingProfile = null)
     {
         bool available = _reader?.TryGetFrame(sourceSeconds) ?? _hdr!.TryGetFrame(sourceSeconds);
-        if (!available && _bitmap is null)
+        if (FrameUnavailable(available, _hdr is not null, _bitmap is not null))
         {
             return null;
         }
@@ -110,6 +110,9 @@ internal sealed class TimelineVideoFrameSource : IDisposable
         }
         return _bitmap;
     }
+
+    internal static bool FrameUnavailable(bool available, bool isHdr, bool hasBitmap) =>
+        !available && (isHdr || !hasBitmap);
 
     public void Dispose()
     {

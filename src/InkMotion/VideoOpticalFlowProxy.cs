@@ -30,6 +30,8 @@ public static class VideoOpticalFlowProxy
         cancellationToken.ThrowIfCancellationRequested();
         if (info is null)
             throw new InvalidDataException("FFmpeg could not determine the video source's frame rate and colour transfer.");
+        if (info.Transfer is VideoSourceTransfer.Unknown or VideoSourceTransfer.Unsupported)
+            throw new NotSupportedException("Optical-flow proxies require confirmed SDR transfer metadata; the source transfer is unknown or unsupported.");
         if (info.Transfer != VideoSourceTransfer.Sdr)
             throw new NotSupportedException("Optical-flow proxies currently support SDR sources only; HDR sources retain their original media.");
 

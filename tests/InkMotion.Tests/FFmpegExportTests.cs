@@ -31,7 +31,8 @@ public sealed class FFmpegExportTests
             FFmpegAudioEncoder.Run(ffmpeg,
                 ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
                     "-i", "testsrc2=size=96x64:rate=12:duration=2", "-an",
-                    "-c:v", "libx264", "-crf", "16", "-preset", "fast", source], CancellationToken.None);
+                    "-c:v", "libx264", "-crf", "16", "-preset", "fast",
+                    "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "smpte170m", source], CancellationToken.None);
             VideoProxyResult proxy = VideoOpticalFlowProxy.Generate(source, 2, 12, ffmpeg, directory);
             FFmpegAudioEncoder.Run(ffmpeg,
                 ["-hide_banner", "-loglevel", "error", "-y", "-i", source,

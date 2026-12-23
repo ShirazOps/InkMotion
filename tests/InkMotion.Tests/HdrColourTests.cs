@@ -94,7 +94,7 @@ public sealed class HdrColourTests
               Stream #0:1: Video: mjpeg, yuvj420p(pc), 600x600, 90k tbr, 90k tbn (attached pic)
             """;
         const string hlg = "  Stream #0:0: Video: h264, yuv420p10le(tv, bt2020nc/bt2020/arib-std-b67), 1920x1080, 25 tbr";
-        const string sdr = "  Stream #0:0: Video: h264, yuv420p(tv, bt709), 1920x1080, 25 fps";
+        const string sdr = "  Stream #0:0: Video: h264, yuv420p(tv, bt709/bt709/bt709), 1920x1080, 25 fps";
 
         HdrVideoSourceInfo? info = HdrVideoProbe.Parse(diagnostic);
 
@@ -104,6 +104,152 @@ public sealed class HdrColourTests
         Assert.Equal(29.97, info.FrameRate, 3);
         Assert.Equal(VideoSourceTransfer.Hlg, HdrVideoProbe.Parse(hlg)!.Transfer);
         Assert.Equal(VideoSourceTransfer.Sdr, HdrVideoProbe.Parse(sdr)!.Transfer);
+        Assert.Equal(VideoSourceTransfer.Unknown, HdrVideoProbe.Parse(
+            "  Stream #0:0: Video: h264, yuv420p(tv, bt709), 1920x1080, 25 fps")!.Transfer);
+        Assert.Equal(VideoSourceTransfer.Unsupported, HdrVideoProbe.Parse(
+            "  Stream #0:0: Video: h264, yuv420p(tv, bt709/bt709/linear), 1920x1080, 25 fps")!.Transfer);
+        Assert.Null(HdrVideoProbe.Parse("Invalid media"));
+        Assert.Equal(VideoSourceTransfer.Sdr, HdrVideoProbe.ParseTransfer("""{"streams":[{"color_transfer":"bt709"}]}"""));
+        Assert.Equal(VideoSourceTransfer.Pq, HdrVideoProbe.ParseTransfer("""{"streams":[{"color_transfer":"smpte2084"}]}"""));
+        Assert.Equal(VideoSourceTransfer.Hlg, HdrVideoProbe.ParseTransfer("""{"streams":[{"color_transfer":"arib-std-b67"}]}"""));
+        Assert.Equal(VideoSourceTransfer.Unsupported, HdrVideoProbe.ParseTransfer("""{"streams":[{"color_transfer":"linear"}]}"""));
+        Assert.Equal(VideoSourceTransfer.Unknown, HdrVideoProbe.ParseTransfer("""{"streams":[{}]}"""));
+    }
+
+    [Fact]
+    public void TransferOverridePersistsClonesAndDefaultsToAuto()
+    {
+        var clip = new TimelineClipProject { SourcePath = @"C:\Media\clip.mp4", SourceTransfer = VideoSourceTransferOverride.Hlg };
+        var project = new EditorProject
+        {
+            VideoTracks = [new TimelineTrackProject { Kind = TimelineTrackKind.Video, Clips = [clip] }],
+        };
+        string json = EditorProjectSerialiser.Serialise(project);
+        EditorProject restored = EditorProjectSerialiser.Deserialise(json);
+        Assert.Equal(VideoSourceTransferOverride.Hlg, restored.VideoTracks[0].Clips[0].SourceTransfer);
+        Assert.Equal(VideoSourceTransferOverride.Hlg, VideoTimelineEditing.Clone(clip).SourceTransfer);
+        EditorProject legacy = EditorProjectSerialiser.Deserialise(json.Replace("\"SourceTransfer\": \"Hlg\",", ""));
+        Assert.Equal(VideoSourceTransferOverride.Auto, legacy.VideoTracks[0].Clips[0].SourceTransfer);
+        clip.SourceTransfer = (VideoSourceTransferOverride)999;
+        Assert.NotNull(VideoTimelineEditing.Validate(project.VideoTracks, project.FrameRate));
+    }
+
+    [Fact]
+    public void TransferSelectionBypassesSdrProxyForHdrAndRejectsUnknown()
+    {
+        string original = Path.GetTempFileName();
+        string proxy = Path.GetTempFileName();
+        try
+        {
+            var clip = new TimelineClipProject { SourcePath = original, ProxyPath = proxy, UseProxy = true };
+            var info = new HdrVideoSourceInfo(16, 16, 25, "25", VideoSourceTransfer.Sdr);
+            Assert.Equal(proxy, HdrVideoProbe.SelectProbedSource(clip, Pq, "ffmpeg", info, true).Path);
+            clip.SourceTransfer = VideoSourceTransferOverride.Pq;
+            (string path, HdrDecodeOptions? options) = HdrVideoProbe.SelectProbedSource(clip, Pq, "ffmpeg", info, true);
+            Assert.Equal(original, path);
+            Assert.Equal(VideoSourceTransfer.Pq, options!.Source.Transfer);
+            clip.SourceTransfer = VideoSourceTransferOverride.Hlg;
+            Assert.Equal(VideoSourceTransfer.Hlg,
+                HdrVideoProbe.SelectProbedSource(clip, Pq, "ffmpeg", info, false).Options!.Source.Transfer);
+            clip.SourceTransfer = VideoSourceTransferOverride.Auto;
+            Assert.Equal(original, HdrVideoProbe.SelectProbedSource(clip, Pq, "ffmpeg",
+                info with { Transfer = VideoSourceTransfer.Pq }, true).Path);
+            Assert.Throws<InvalidOperationException>(() => HdrVideoProbe.SelectProbedSource(clip, Pq, "ffmpeg",
+                info with { Transfer = VideoSourceTransfer.Unknown }, true));
+            Assert.Throws<InvalidOperationException>(() => HdrVideoProbe.SelectSource(clip, Pq, null, true));
+            clip.SourceTransfer = VideoSourceTransferOverride.Sdr;
+            Assert.Equal(proxy, HdrVideoProbe.SelectSource(clip, Pq, null, true).Path);
+        }
+        finally
+        {
+            File.Delete(original);
+            File.Delete(proxy);
+        }
+    }
+
+    [Fact]
+    public void PartialFrameAndDecoderFailureAreNotCleanEndOfStream()
+    {
+        byte[] raw = new byte[6];
+        using var partial = new MemoryStream([1, 2, 3]);
+        int filled = FFmpegHdrFrameReader.ReadFrameBytes(partial, raw);
+        Assert.Equal(3, filled);
+        Assert.Throws<IOException>(() => FFmpegHdrFrameReader.ValidateEndOfStream(filled, raw.Length, 0, "source", ""));
+        Assert.Throws<IOException>(() => FFmpegHdrFrameReader.ValidateEndOfStream(0, raw.Length, 1, "source", "decoder failed"));
+        FFmpegHdrFrameReader.ValidateEndOfStream(0, raw.Length, 0, "source", "");
+    }
+
+    [FFmpegFact]
+    public void HdrReaderDoesNotReturnPriorFrameAfterEndAndCannotBeReusedAfterDisposal()
+    {
+        string ffmpeg = Environment.GetEnvironmentVariable("INKMOTION_TEST_FFMPEG")!;
+        string directory = Path.Combine(Path.GetTempPath(), $"inkmotion-hdr-eof-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string source = PqSource(ffmpeg, directory, "source.mkv", "0xC0C0C0");
+            HdrVideoSourceInfo info = HdrVideoProbe.Probe(ffmpeg, source)!;
+            using var reader = new FFmpegHdrFrameReader(source, new HdrDecodeOptions(ffmpeg, info, Pq, false));
+            Assert.True(reader.TryGetFrame(0));
+            long version = reader.FrameVersion;
+            Assert.False(reader.TryGetFrame(5));
+            Assert.Equal(version, reader.FrameVersion);
+            reader.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => reader.TryGetFrame(0));
+            using var device = new CanvasDevice();
+            using var timelineSource = new TimelineVideoFrameSource(source, new HdrDecodeOptions(ffmpeg, info, Pq, false));
+            Assert.NotNull(timelineSource.GetFrame(device, 0));
+            Assert.Null(timelineSource.GetFrame(device, 5));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [FFmpegFact]
+    public void MixedExplicitSdrAndPqSourcesUseSameSelectionForPlaybackAndExport()
+    {
+        string ffmpeg = Environment.GetEnvironmentVariable("INKMOTION_TEST_FFMPEG")!;
+        string directory = Path.Combine(Path.GetTempPath(), $"inkmotion-hdr-mixed-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string sdr = Path.Combine(directory, "sdr.mp4");
+            Run(ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=320x180:r=12:d=1",
+                "-c:v", "mpeg4", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", sdr);
+            string hdr = PqSource(ffmpeg, directory, "hdr.mkv", "0xC0C0C0");
+            var sdrClip = new TimelineClipProject { SourcePath = sdr, SourceDurationSeconds = 1,
+                SourceOutSeconds = 1, SourceTransfer = VideoSourceTransferOverride.Sdr };
+            var hdrClip = new TimelineClipProject { SourcePath = hdr, SourceDurationSeconds = 3,
+                SourceOutSeconds = 3, StartFrame = 13, SourceTransfer = VideoSourceTransferOverride.Pq,
+                ProxyPath = sdr, UseProxy = true };
+            using var device = new CanvasDevice();
+            foreach (TimelineClipProject clip in new[] { sdrClip, hdrClip })
+            {
+                (string path, HdrDecodeOptions? options) = HdrVideoProbe.SelectSource(clip, Pq, ffmpeg, true);
+                using var source = new TimelineVideoFrameSource(path, options);
+                Assert.NotNull(source.GetFrame(device, 0));
+                Assert.Equal(clip == hdrClip, source.IsHdrDecoded);
+                if (clip == hdrClip) Assert.Equal(hdr, path);
+            }
+
+            var project = new EditorProject { FrameRate = 12, Colour = Pq,
+                VideoTracks = [new TimelineTrackProject { Kind = TimelineTrackKind.Video, Clips = [sdrClip, hdrClip] }] };
+            string output = Path.Combine(directory, "mixed.mkv");
+            var settings = new FFmpegVideoSettings(ffmpeg, FFmpegVideoEncoder.Software,
+                FFmpegVideoContainer.Matroska, FFmpegVideoAudioCodec.Flac);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            VideoExportResult result = VideoExporter.Export(new(project,
+                VideoExportProfile.Create(ExportResolution.P720, 12), VideoExportCodec.Hevc, output, 720, FFmpeg: settings),
+                null, timeout.Token);
+            Assert.Equal(48, result.FrameCount);
+            Assert.Equal(VideoSourceTransfer.Pq, HdrVideoProbe.Probe(ffmpeg, output)!.Transfer);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
     }
 
     [Fact]
