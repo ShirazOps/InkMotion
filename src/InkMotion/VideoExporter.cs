@@ -632,7 +632,10 @@ public static class VideoExporter
             }
 
             double sourceSeconds = VideoTimelineEditing.GetSourceSeconds(clip, seconds, _project.FrameRate);
-            if (video.GetFrame(_device, sourceSeconds, clip.RollingShutterProfile) is CanvasBitmap bitmap)
+            CanvasBitmap? frame = video.GetFrame(_device, sourceSeconds, clip.RollingShutterProfile);
+            if (frame is null && video.IsHdrDecoded)
+                throw new InvalidOperationException($"No HDR frame is available from {Path.GetFileName(clip.SourcePath)} at {sourceSeconds:0.###} seconds.");
+            if (frame is CanvasBitmap bitmap)
             {
                 (int x, int y, int w, int h) = video.Aperture;
                 VideoTransformValue transform = VideoTransformKeyframes.GetValueAtTime(clip, seconds, _project.FrameRate);
@@ -743,22 +746,24 @@ public static class VideoExporter
         private TimelineVideoFrameSource? OpenVideo(TimelineClipProject clip)
         {
             string path = VideoProxy.GetRenderPath(clip);
-            if (string.IsNullOrWhiteSpace(path))
+            if (string.IsNullOrWhiteSpace(path) && _hdr is null &&
+                clip.SourceTransfer is (VideoSourceTransferOverride.Auto or VideoSourceTransferOverride.Sdr))
             {
                 return null;
             }
 
             try
             {
-                HdrDecodeOptions? hdr = _hdr is null
-                    ? null
-                    : HdrVideoProbe.GetDecodeOptions(_hdr, _ffmpegPath, path, workingFloat: !_previewSdr);
+                (path, HdrDecodeOptions? hdr) = HdrVideoProbe.SelectSource(
+                    clip, _hdr, _ffmpegPath, workingFloat: !_previewSdr);
                 var source = new TimelineVideoFrameSource(path, hdr);
                 if (hdr is not null && clip.RollingShutterProfile is { Count: > 1 })
                     _warnings.Add($"Rolling-shutter correction is not applied to HDR source {Path.GetFileName(path)}.");
                 return source;
             }
-            catch (Exception ex) when (ex is COMException or IOException or UnauthorizedAccessException or InvalidOperationException)
+            catch (Exception ex) when (_hdr is null &&
+                clip.SourceTransfer is (VideoSourceTransferOverride.Auto or VideoSourceTransferOverride.Sdr) &&
+                ex is (COMException or IOException or UnauthorizedAccessException or InvalidOperationException))
             {
                 _warnings.Add($"Skipped video {Path.GetFileName(path)}: {ex.Message}");
                 return null;

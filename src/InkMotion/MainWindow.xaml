@@ -634,6 +634,12 @@
                                 <Button x:Name="SetClipVolumeKeyframeButton" Content="Set volume keyframe" Click="SetClipVolumeKeyframe_Click" />
                                 <Button x:Name="RemoveClipVolumeKeyframeButton" Content="Remove volume keyframe" Click="RemoveClipVolumeKeyframe_Click" />
                             </StackPanel>
+                            <ComboBox x:Name="ClipSourceTransferSelector" Header="Source transfer" SelectionChanged="ClipSourceTransfer_Changed">
+                                <ComboBoxItem Content="Auto (metadata)" />
+                                <ComboBoxItem Content="SDR" />
+                                <ComboBoxItem Content="HDR10 (PQ)" />
+                                <ComboBoxItem Content="HLG" />
+                            </ComboBox>
                             <NumberBox x:Name="ClipPlaybackSpeedBox" Header="Playback speed (0.25x–4x)" Minimum="0.25" Maximum="4" SmallChange="0.25" SpinButtonPlacementMode="Compact" ValueChanged="ClipPlaybackSpeed_Changed" />
                             <StackPanel x:Name="ClipSpeedRampPanel" Spacing="6">
                                 <NumberBox x:Name="ClipSpeedRampBox" Header="Ramp speed at playhead (0.25x–4x)" Minimum="0.25" Maximum="4" Value="1" SmallChange="0.25" SpinButtonPlacementMode="Compact" />

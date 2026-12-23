@@ -159,6 +159,8 @@ public sealed class TimelineClipProject
     public string Id { get; set; } = VideoTimelineEditing.NewClipId();
     public int StartFrame { get; set; } = 1;
     public string? SourcePath { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public VideoSourceTransferOverride SourceTransfer { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? NestedName { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -1140,6 +1142,7 @@ public static class VideoTimelineEditing
         Id = clip.Id,
         StartFrame = clip.StartFrame,
         SourcePath = clip.SourcePath,
+        SourceTransfer = clip.SourceTransfer,
         NestedName = clip.NestedName,
         NestedProject = clip.NestedProject is null ? null : CompoundTimelines.Clone(clip.NestedProject),
         ProxyPath = clip.ProxyPath,
@@ -1426,6 +1429,8 @@ public static class VideoTimelineEditing
         }
 
         bool common = clip.StartFrame >= 1 &&
+            Enum.IsDefined(clip.SourceTransfer) &&
+            (kind == TimelineTrackKind.Video || clip.SourceTransfer == VideoSourceTransferOverride.Auto) &&
             IsUnit(clip.Opacity) &&
             IsFiniteNonNegative(clip.FadeInSeconds) &&
             IsFiniteNonNegative(clip.FadeOutSeconds) &&

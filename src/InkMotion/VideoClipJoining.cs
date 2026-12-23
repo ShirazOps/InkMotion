@@ -32,6 +32,10 @@ public static class VideoClipJoining
         {
             throw new InvalidOperationException("Only consecutive portions of the same video source can be joined without rendering.");
         }
+        if (left.SourceTransfer != right.SourceTransfer)
+        {
+            throw new InvalidOperationException("Clips must have the same source transfer interpretation before joining.");
+        }
 
         double leftEnd = left.SourceOutSeconds ?? left.SourceDurationSeconds;
         double rightEnd = right.SourceOutSeconds ?? right.SourceDurationSeconds;

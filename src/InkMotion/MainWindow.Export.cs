@@ -174,6 +174,10 @@ public sealed partial class MainWindow
             _checkingFFmpeg = false;
             CheckFFmpegButton.IsEnabled = true;
             ChooseFFmpegButton.IsEnabled = true;
+            _unavailablePreviewVideoSources.Clear();
+            DisposePreviewVideoFrameSources();
+            DisposeCompoundPreviewRenderers();
+            CompositionSurface.Invalidate();
         }
     }
 

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace InkMotion;
@@ -38,9 +39,10 @@ public static partial class HdrVideoProbe
                 return null;
             }
 
-            VideoSourceTransfer transfer = line.Contains("smpte2084", StringComparison.Ordinal) ? VideoSourceTransfer.Pq
-                : line.Contains("arib-std-b67", StringComparison.Ordinal) ? VideoSourceTransfer.Hlg
-                : VideoSourceTransfer.Sdr;
+            Match transferValue = ExplicitTransferPattern().Match(line);
+            VideoSourceTransfer transfer = transferValue.Success
+                ? ClassifyTransfer(transferValue.Groups[1].Value)
+                : VideoSourceTransfer.Unknown;
             return new(int.Parse(size.Groups[1].Value, CultureInfo.InvariantCulture),
                 int.Parse(size.Groups[2].Value, CultureInfo.InvariantCulture), fps, rate.Groups[1].Value, transfer);
         }
@@ -67,31 +69,107 @@ public static partial class HdrVideoProbe
             if (!process.WaitForExit(15000))
             {
                 FFmpegAudioEncoder.Terminate(process);
+                process.WaitForExit();
                 return null;
             }
             info = Parse(errors.GetAwaiter().GetResult());
+            if (info is { Transfer: VideoSourceTransfer.Unknown })
+                info = info with { Transfer = ProbeTransfer(ffmpegPath, file.FullName) };
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         {
             Trace.TraceWarning($"Could not probe {file.Name} for HDR: {ex.Message}");
         }
-        Cache[file.FullName] = (file.Length, file.LastWriteTimeUtc.Ticks, ffmpegPath, info);
+        if (info is { Transfer: not VideoSourceTransfer.Unknown })
+            Cache[file.FullName] = (file.Length, file.LastWriteTimeUtc.Ticks, ffmpegPath, info);
         return info;
     }
 
-    /// <summary>Returns HDR decoding options only for an HDR project, a usable FFmpeg and a PQ/HLG source.</summary>
-    internal static HdrDecodeOptions? GetDecodeOptions(ProjectColourSettings? colour, string? ffmpegPath, string sourcePath,
-        bool workingFloat)
+    private static VideoSourceTransfer ProbeTransfer(string ffmpegPath, string sourcePath)
     {
-        if (colour is null || string.IsNullOrWhiteSpace(ffmpegPath) || !Path.IsPathFullyQualified(ffmpegPath) ||
-            string.IsNullOrWhiteSpace(sourcePath))
+        string probe = Path.Combine(Path.GetDirectoryName(ffmpegPath)!, "ffprobe.exe");
+        if (!File.Exists(probe)) return VideoSourceTransfer.Unknown;
+        try
         {
-            return null;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            string json = FFmpegAudioEncoder.Run(probe,
+                ["-v", "error", "-select_streams", "V:0", "-show_entries", "stream=color_transfer", "-of", "json", sourcePath],
+                timeout.Token);
+            return ParseTransfer(json);
         }
-        return Probe(ffmpegPath, sourcePath) is { Transfer: not VideoSourceTransfer.Sdr } info
-            ? new(ffmpegPath, info, colour, workingFloat)
-            : null;
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or
+            IOException or OperationCanceledException or JsonException)
+        {
+            Trace.TraceWarning($"Could not probe the transfer of {Path.GetFileName(sourcePath)}: {ex.Message}");
+            return VideoSourceTransfer.Unknown;
+        }
     }
+
+    internal static VideoSourceTransfer ParseTransfer(string json)
+    {
+        using JsonDocument document = JsonDocument.Parse(json);
+        if (!document.RootElement.TryGetProperty("streams", out JsonElement streams) ||
+            streams.ValueKind != JsonValueKind.Array || streams.GetArrayLength() == 0 ||
+            !streams[0].TryGetProperty("color_transfer", out JsonElement value) || value.ValueKind != JsonValueKind.String)
+            return VideoSourceTransfer.Unknown;
+        return ClassifyTransfer(value.GetString());
+    }
+
+    private static VideoSourceTransfer ClassifyTransfer(string? value) =>
+        value switch
+        {
+            "smpte2084" => VideoSourceTransfer.Pq,
+            "arib-std-b67" => VideoSourceTransfer.Hlg,
+            "bt709" or "smpte170m" or "smpte240m" or "iec61966-2-1" or "bt2020-10" or "bt2020-12" => VideoSourceTransfer.Sdr,
+            null or "" or "unknown" or "unspecified" => VideoSourceTransfer.Unknown,
+            _ => VideoSourceTransfer.Unsupported,
+        };
+
+    internal static (string Path, HdrDecodeOptions? Options) SelectSource(
+        TimelineClipProject clip, ProjectColourSettings? colour, string? ffmpegPath, bool workingFloat)
+    {
+        string original = clip.SourcePath ?? string.Empty;
+        if (clip.SourceTransfer == VideoSourceTransferOverride.Sdr ||
+            (colour is null && clip.SourceTransfer == VideoSourceTransferOverride.Auto))
+        {
+            return (VideoProxy.GetRenderPath(clip), null);
+        }
+
+        if (string.IsNullOrWhiteSpace(ffmpegPath) || !Path.IsPathFullyQualified(ffmpegPath) ||
+            !File.Exists(ffmpegPath))
+            throw new InvalidOperationException("Choose and check a local FFmpeg executable on the Export page to determine or decode the source transfer.");
+        if (string.IsNullOrWhiteSpace(original) || !File.Exists(original))
+            throw new InvalidOperationException("The original video source is unavailable. Relink it before decoding its colour transfer.");
+
+        HdrVideoSourceInfo info = Probe(ffmpegPath, original) ??
+            throw new InvalidOperationException($"FFmpeg could not probe {Path.GetFileName(original)}. Check the source and FFmpeg installation.");
+        return SelectProbedSource(clip, colour, ffmpegPath, info, workingFloat);
+    }
+
+    internal static (string Path, HdrDecodeOptions? Options) SelectProbedSource(
+        TimelineClipProject clip, ProjectColourSettings? colour, string ffmpegPath,
+        HdrVideoSourceInfo info, bool workingFloat)
+    {
+        string original = clip.SourcePath ?? string.Empty;
+        VideoSourceTransfer transfer = clip.SourceTransfer switch
+        {
+            VideoSourceTransferOverride.Auto => info.Transfer,
+            VideoSourceTransferOverride.Sdr => VideoSourceTransfer.Sdr,
+            VideoSourceTransferOverride.Pq => VideoSourceTransfer.Pq,
+            VideoSourceTransferOverride.Hlg => VideoSourceTransfer.Hlg,
+            _ => throw new InvalidOperationException("The source transfer setting is invalid."),
+        };
+        if (transfer is VideoSourceTransfer.Unknown or VideoSourceTransfer.Unsupported)
+            throw new InvalidOperationException($"The colour transfer of {Path.GetFileName(original)} is {transfer.ToString().ToLowerInvariant()}. Choose SDR, HDR10 (PQ), or HLG in the clip inspector.");
+        if (transfer == VideoSourceTransfer.Sdr)
+            return (VideoProxy.GetRenderPath(clip), null);
+
+        return (original, new HdrDecodeOptions(ffmpegPath, info with { Transfer = transfer },
+            colour ?? new ProjectColourSettings(), workingFloat && colour is not null));
+    }
+
+    [GeneratedRegex(@"/([a-z0-9-]+)(?:[), ]|$)")]
+    private static partial Regex ExplicitTransferPattern();
 
     [GeneratedRegex(@", (\d{2,5})x(\d{2,5})\b")]
     private static partial Regex SizePattern();
@@ -117,6 +195,8 @@ internal sealed class FFmpegHdrFrameReader : IDisposable
     private long _nextIndex;
     private long _currentIndex = -1;
     private bool _ended;
+    private bool _disposed;
+    private Exception? _failure;
 
     public FFmpegHdrFrameReader(string sourcePath, HdrDecodeOptions options)
     {
@@ -136,29 +216,48 @@ internal sealed class FFmpegHdrFrameReader : IDisposable
 
     public bool TryGetFrame(double sourceSeconds)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_failure is not null)
+            throw new InvalidOperationException("The HDR decoder has failed and cannot be reused.", _failure);
         double fps = _options.Source.FrameRate;
         long index = Math.Max(0, (long)Math.Floor(sourceSeconds * fps + 1e-6));
         if (index == _currentIndex) return true;
         long maximumSkip = Math.Max(8, (long)Math.Ceiling(fps * 2));
-        if (_process is null || index < _nextIndex || index - _nextIndex > maximumSkip ||
-            (_ended && index >= _nextIndex))
+        if (_ended && index >= _nextIndex) return false;
+        if (_process is null || index < _nextIndex || index - _nextIndex > maximumSkip)
         {
-            if (_ended && _currentIndex >= 0 && index >= _nextIndex) return true;
-            Restart(index);
+            try
+            {
+                Restart(index);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException)
+            {
+                _failure = ex;
+                Stop();
+                throw;
+            }
         }
 
-        bool read = false;
         while (_nextIndex <= index)
         {
-            if (!ReadRaw())
+            bool available;
+            try
+            {
+                available = ReadRaw();
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException)
+            {
+                _failure = ex;
+                Stop();
+                throw;
+            }
+            if (!available)
             {
                 _ended = true;
-                break;
+                return false;
             }
-            read = true;
             _nextIndex++;
         }
-        if (!read) return _currentIndex >= 0;
 
         if (_options.WorkingFloat)
             HdrColour.DecodeToWorking(_raw, Pixels, _options.Source.Transfer, _options.Settings);
@@ -173,13 +272,20 @@ internal sealed class FFmpegHdrFrameReader : IDisposable
     {
         Stop();
         string start = (index / _options.Source.FrameRate).ToString("0.######", CultureInfo.InvariantCulture);
-        _process = FFmpegAudioEncoder.Start(_options.FFmpegPath,
-        [
-            "-hide_banner", "-loglevel", "error", "-nostdin", "-ss", start, "-i", _sourcePath,
-            "-map", "0:v:0", "-an", "-sn", "-dn",
-            "-vf", $"fps={_options.Source.FrameRateText},scale=in_color_matrix=bt2020:out_color_matrix=bt2020,format=rgb48le",
-            "-f", "rawvideo", "pipe:1",
-        ]);
+        try
+        {
+            _process = FFmpegAudioEncoder.Start(_options.FFmpegPath,
+            [
+                "-hide_banner", "-loglevel", "error", "-nostdin", "-ss", start, "-i", _sourcePath,
+                "-map", "0:V:0", "-an", "-sn", "-dn",
+                "-vf", $"fps={_options.Source.FrameRateText},scale=in_color_matrix=bt2020:out_color_matrix=bt2020,format=rgb48le",
+                "-f", "rawvideo", "pipe:1",
+            ]);
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            throw new InvalidOperationException($"Could not start FFmpeg for {Path.GetFileName(_sourcePath)}: {ex.Message}", ex);
+        }
         _errors = FFmpegAudioEncoder.ReadTailAsync(_process.StandardError);
         _nextIndex = index;
         _ended = false;
@@ -188,34 +294,47 @@ internal sealed class FFmpegHdrFrameReader : IDisposable
     private bool ReadRaw()
     {
         Stream output = _process!.StandardOutput.BaseStream;
+        int filled = ReadFrameBytes(output, _raw);
+        if (filled == _raw.Length) return true;
+        if (!_process.WaitForExit(2000))
+            throw new IOException($"FFmpeg did not finish decoding {Path.GetFileName(_sourcePath)}.");
+        string diagnostic = _errors?.GetAwaiter().GetResult() ?? string.Empty;
+        ValidateEndOfStream(filled, _raw.Length, _process.ExitCode, _sourcePath, diagnostic);
+        return false;
+    }
+
+    internal static int ReadFrameBytes(Stream output, byte[] raw)
+    {
         int filled = 0;
-        while (filled < _raw.Length)
+        while (filled < raw.Length)
         {
-            int read = output.Read(_raw, filled, _raw.Length - filled);
-            if (read == 0)
-            {
-                if (filled == 0 && _currentIndex < 0)
-                {
-                    _process.WaitForExit(2000);
-                    string diagnostic = _errors?.Wait(2000) == true ? _errors.Result : string.Empty;
-                    if (!string.IsNullOrWhiteSpace(diagnostic))
-                        Trace.TraceWarning($"FFmpeg HDR decode of {Path.GetFileName(_sourcePath)}: {diagnostic}");
-                }
-                return false;
-            }
+            int read = output.Read(raw, filled, raw.Length - filled);
+            if (read == 0) break;
             filled += read;
         }
-        return true;
+        return filled;
+    }
+
+    internal static void ValidateEndOfStream(int filled, int frameBytes, int exitCode, string sourcePath, string diagnostic)
+    {
+        if (filled != 0 || exitCode != 0)
+            throw new IOException($"FFmpeg HDR decode failed for {Path.GetFileName(sourcePath)} (exit {exitCode}, {filled}/{frameBytes} frame bytes): {diagnostic}");
     }
 
     private void Stop()
     {
         if (_process is null) return;
         FFmpegAudioEncoder.Terminate(_process);
+        _process.WaitForExit();
         _process.Dispose();
         _process = null;
         _errors = null;
     }
 
-    public void Dispose() => Stop();
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        Stop();
+    }
 }

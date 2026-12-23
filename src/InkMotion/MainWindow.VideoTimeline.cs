@@ -1447,9 +1447,12 @@ public sealed partial class MainWindow
         bool requireComplete = false,
         bool hdrPreview = false)
     {
-        string path = VideoProxy.GetRenderPath(clip);
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) ||
-            (_unavailableTimelineSources.Contains(clip.SourcePath ?? path) && !clip.UseProxy))
+        bool strict = _projectColour is not null ||
+            clip.SourceTransfer is VideoSourceTransferOverride.Pq or VideoSourceTransferOverride.Hlg;
+        string path = clip.SourceTransfer is VideoSourceTransferOverride.Pq or VideoSourceTransferOverride.Hlg
+            ? clip.SourcePath ?? string.Empty : VideoProxy.GetRenderPath(clip);
+        if (!strict && (string.IsNullOrWhiteSpace(path) || !File.Exists(path) ||
+            (_unavailableTimelineSources.Contains(clip.SourcePath ?? path) && !clip.UseProxy)))
         {
             if (requireComplete)
             {
@@ -1467,7 +1470,7 @@ public sealed partial class MainWindow
             return;
         }
 
-        if (_unavailablePreviewVideoSources.Contains(path))
+        if (_unavailablePreviewVideoSources.Contains(clip.Id))
         {
             if (requireComplete)
             {
@@ -1476,32 +1479,28 @@ public sealed partial class MainWindow
 
             if (updateScopes)
             {
-                PreviewPlayer.Opacity = 1;
+                if (!strict) PreviewPlayer.Opacity = 1;
                 SetVideoScopeUnavailable("The active video frame is unavailable for scope analysis.");
             }
             return;
         }
 
         TimelineVideoFrameSource? source = null;
-        // HDR display previews retain the float working image; the SDR surface uses tone-mapped 8-bit pixels.
-        HdrDecodeOptions? hdr = HdrVideoProbe.GetDecodeOptions(_projectColour, _ffmpegCapabilities?.ExecutablePath,
-            path, workingFloat: hdrPreview);
-        string sourceKey = hdr is null ? path : $"{path}|{hdr.FFmpegPath}|{hdr.Settings}";
-        if (_previewVideoFrameSources.TryGetValue(clip.Id, out var cached))
-        {
-            if (string.Equals(cached.Path, sourceKey, StringComparison.OrdinalIgnoreCase))
-            {
-                source = cached.Source;
-            }
-            else
-            {
-                cached.Source.Dispose();
-                _previewVideoFrameSources.Remove(clip.Id);
-            }
-        }
-
         try
         {
+            (path, HdrDecodeOptions? hdr) = HdrVideoProbe.SelectSource(clip, _projectColour,
+                _ffmpegCapabilities?.ExecutablePath, workingFloat: hdrPreview);
+            string sourceKey = hdr is null ? path : $"{path}|{hdr.FFmpegPath}|{hdr.Settings}|{hdr.Source.Transfer}|{hdr.WorkingFloat}";
+            if (_previewVideoFrameSources.TryGetValue(clip.Id, out var cached))
+            {
+                if (string.Equals(cached.Path, sourceKey, StringComparison.OrdinalIgnoreCase))
+                    source = cached.Source;
+                else
+                {
+                    cached.Source.Dispose();
+                    _previewVideoFrameSources.Remove(clip.Id);
+                }
+            }
             if (source is null)
             {
                 source = new TimelineVideoFrameSource(path, hdr);
@@ -1511,6 +1510,8 @@ public sealed partial class MainWindow
             double sourceSeconds = VideoTimelineEditing.GetSourceSeconds(clip, seconds, _frameRate);
             if (source.GetFrame(canvas.Device, sourceSeconds, clip.RollingShutterProfile) is not CanvasBitmap bitmap)
             {
+                if (source.IsHdrDecoded)
+                    throw new InvalidOperationException($"No HDR frame is available from {Path.GetFileName(path)} at {sourceSeconds:0.###} seconds.");
                 if (requireComplete)
                 {
                     throw new InvalidOperationException($"No video frame is available from {Path.GetFileName(path)}.");
@@ -1568,15 +1569,18 @@ public sealed partial class MainWindow
         catch (Exception ex) when (!requireComplete && (ex is System.Runtime.InteropServices.COMException or IOException or
             UnauthorizedAccessException or InvalidOperationException or ArgumentException))
         {
-            source?.Dispose();
-            _previewVideoFrameSources.Remove(clip.Id);
+            if (_previewVideoFrameSources.Remove(clip.Id, out var failed))
+                failed.Source.Dispose();
+            else
+                source?.Dispose();
 
-            _unavailablePreviewVideoSources.Add(path);
-            if (updateScopes)
+            _unavailablePreviewVideoSources.Add(clip.Id);
+            if (updateScopes && strict) PreviewPlayer.Opacity = 0;
+            if (updateScopes && !strict)
             {
                 PreviewPlayer.Opacity = 1;
             }
-            StatusText.Text = updateScopes
+            StatusText.Text = updateScopes && !strict
                 ? $"Could not render {Path.GetFileName(path)} in the modified preview; showing the native video preview instead: {ex.Message}"
                 : $"Could not render composited video layer {Path.GetFileName(path)}: {ex.Message}";
         }
@@ -3457,6 +3461,8 @@ public sealed partial class MainWindow
         ClipAudioBalanceKeyframeActions.Visibility = isVideo ? Visibility.Visible : Visibility.Collapsed;
         ClipVolumeKeyframeActions.Visibility = isVideo ? Visibility.Visible : Visibility.Collapsed;
         ClipPlaybackSpeedBox.Visibility = isVideo ? Visibility.Visible : Visibility.Collapsed;
+        ClipSourceTransferSelector.Visibility = isVideo ? Visibility.Visible : Visibility.Collapsed;
+        ClipSourceTransferSelector.SelectedIndex = (int)clip.SourceTransfer;
         ClipSpeedRampPanel.Visibility = isVideo ? Visibility.Visible : Visibility.Collapsed;
         ClipReverseVideoCheck.Visibility = isVideo ? Visibility.Visible : Visibility.Collapsed;
         ClipReverseAudioCheck.Visibility = isVideo ? Visibility.Visible : Visibility.Collapsed;
@@ -6202,6 +6208,26 @@ public sealed partial class MainWindow
             clip.FontSize = Math.Clamp(value, VideoTimelineEditing.MinimumFontSize, VideoTimelineEditing.MaximumFontSize);
         }
 
+        ApplyClipPreview();
+        CommitEdit();
+        UpdateVideoInspector();
+    }
+
+    private void ClipSourceTransfer_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isInitialising || _isRestoringProject ||
+            SelectedTimelineClip is not { Track.Kind: TimelineTrackKind.Video } selected ||
+            ClipSourceTransferSelector.SelectedIndex is < 0 or > 3 ||
+            selected.Clip.SourceTransfer == (VideoSourceTransferOverride)ClipSourceTransferSelector.SelectedIndex ||
+            !TryBeginClipPropertyEdit(out TimelineClipLocation location))
+        {
+            return;
+        }
+
+        location.Clip.SourceTransfer = (VideoSourceTransferOverride)ClipSourceTransferSelector.SelectedIndex;
+        DisposePreviewVideoFrameSources();
+        DisposeCompoundPreviewRenderers();
+        _unavailablePreviewVideoSources.Clear();
         ApplyClipPreview();
         CommitEdit();
         UpdateVideoInspector();

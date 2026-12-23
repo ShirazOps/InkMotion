@@ -3,7 +3,9 @@ using System.Runtime.InteropServices;
 namespace InkMotion;
 
 /// <summary>Transfer characteristic of a decoded video source.</summary>
-public enum VideoSourceTransfer { Sdr, Pq, Hlg }
+public enum VideoSourceTransfer { Sdr, Pq, Hlg, Unknown, Unsupported }
+
+public enum VideoSourceTransferOverride { Auto, Sdr, Pq, Hlg }
 
 /// <summary>
 /// Colour-management maths for HDR projects.

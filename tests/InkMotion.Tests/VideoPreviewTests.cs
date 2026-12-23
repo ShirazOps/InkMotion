@@ -16,6 +16,17 @@ public sealed class WindowsVideoPreviewFactAttribute : FactAttribute
 
 public sealed class VideoPreviewTests(ITestOutputHelper output)
 {
+    [Theory]
+    [InlineData(false, true, true, true)]
+    [InlineData(false, false, true, false)]
+    [InlineData(false, false, false, true)]
+    [InlineData(true, true, true, false)]
+    public void MissingFrameRejectsStaleHdrButPreservesMediaFoundationHold(
+        bool available, bool isHdr, bool hasBitmap, bool unavailable)
+    {
+        Assert.Equal(unavailable, TimelineVideoFrameSource.FrameUnavailable(available, isHdr, hasBitmap));
+    }
+
     [WindowsVideoPreviewFact]
     public void Preview_UploadsOnlyDecodedFramesAndStillSeeksBackwards()
     {
