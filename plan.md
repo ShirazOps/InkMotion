@@ -124,6 +124,8 @@ Compound tracks embed editable child timelines with up to four levels, track-lev
 
 ### Imported 3D and particle interaction increments
 
+- Package 1.0.78.0: optional projected convex-hull particle collisions use clipped, transformed triangles of visible objects. Hulls fill concavities and gaps and have no depth or occlusion; animated objects use their rendered-time pose for the whole particle simulation. Circular bounds remain the default for existing projects and attraction/repulsion is unchanged.
+
 - Package 1.0.45.0 / schema 91: on-device OBJ polygon import with MTL diffuse colours and PNG/JPEG/BMP maps; embedded geometry/textures survive save/load and undo without external paths. Perspective-correct UVs, clip interpolation and primitive texture overrides share preview/export. Import is bounded to 4,096 triangles, 32 materials and 8 MiB of decoded textures; scenes to 32,768 triangles and 16 MiB. Convex planar faces only, flat opaque shading, no map options or glTF. No new third-party library or model download; legacy objects remain unchanged.
 - Package 1.0.46.0 / schema 92: opt-in directional shadows with per-object cast/receive switches and adjustable strength. Fixed-resolution, filtered CPU shadow maps match preview/export and may exhibit coarse edges or depth-bias artefacts.
 - Package 1.0.47.0 / schema 93: optional particle attraction, repulsion and bounce against visible objects in a selected scene. Particles remain 2D and interact with projected circular bounding proxies, not precise 3D surfaces or depth; seeking is deterministic and legacy emitters remain unchanged.

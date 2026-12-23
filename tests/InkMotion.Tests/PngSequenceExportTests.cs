@@ -328,9 +328,10 @@ public sealed class PngSequenceExportTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Export_ParticleEffectsMatchPreviewAtTheSameTimes(bool sceneInteraction)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Export_ParticleEffectsMatchPreviewAtTheSameTimes(bool sceneInteraction, bool hullCollision)
     {
         string root = Path.Combine(Path.GetTempPath(), $"InkMotion particles {Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
@@ -362,6 +363,8 @@ public sealed class PngSequenceExportTests
             particles.Particles.InteractionSceneId = scene.Id;
             particles.Particles.InteractionForce = -0.5;
             particles.Particles.CollideWithObjects = true;
+            if (hullCollision)
+                particles.Particles.CollisionMode = InkCompositeParticleCollisionMode.ProjectedConvexHull;
             InkCompositeNode merge = InkCompositeGraphs.CreateNode(InkCompositeNodeKind.Merge, "merge", 0, 0);
             merge.Inputs[0] = scene.Id;
             merge.Inputs[1] = particles.Id;

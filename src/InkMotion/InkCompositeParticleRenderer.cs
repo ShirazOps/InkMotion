@@ -18,6 +18,9 @@ internal static class InkCompositeParticleRenderer
         List<InkCompositeParticleInteraction.Obstacle>? obstacles = scene is not null &&
             (settings.CollideWithObjects || settings.InteractionForce != 0)
             ? InkCompositeParticleInteraction.Project(scene, width, height) : null;
+        List<Vector2[]>? hulls = scene is not null && settings.CollideWithObjects &&
+            settings.CollisionMode == InkCompositeParticleCollisionMode.ProjectedConvexHull
+            ? InkCompositeParticleHulls.Project(scene, width, height, seconds) : null;
         long last = (long)Math.Floor(seconds * settings.Rate);
         long first = Math.Max(0, (long)Math.Floor((seconds - settings.Lifetime) * settings.Rate) + 1);
         for (long index = first; index <= last; index++)
@@ -32,12 +35,12 @@ internal static class InkCompositeParticleRenderer
             float x = (float)((settings.EmitterX * width) + (Math.Sin(angle) * distance));
             float y = (float)((settings.EmitterY * height) - (Math.Cos(angle) * distance) +
                 (0.5 * settings.Gravity * height * age * age));
-            if (obstacles is { Count: > 0 })
+            if (obstacles is { Count: > 0 } || hulls is { Count: > 0 })
             {
                 var start = new Vector2((float)(settings.EmitterX * width / height), (float)settings.EmitterY);
                 var velocity = new Vector2((float)(Math.Sin(angle) * settings.Speed),
                     (float)(-Math.Cos(angle) * settings.Speed));
-                Vector2 position = InkCompositeParticleInteraction.Simulate(settings, start, velocity, age, obstacles);
+                Vector2 position = InkCompositeParticleInteraction.Simulate(settings, start, velocity, age, obstacles ?? [], hulls);
                 x = position.X * height;
                 y = position.Y * height;
             }

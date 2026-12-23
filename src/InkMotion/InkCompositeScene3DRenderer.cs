@@ -252,7 +252,7 @@ internal static class InkCompositeScene3DRenderer
         }
     }
 
-    private static float ClipDistance(Vector4 point, int plane) => plane switch
+    internal static float ClipDistance(Vector4 point, int plane) => plane switch
     {
         0 => point.W + point.X,
         1 => point.W - point.X,
