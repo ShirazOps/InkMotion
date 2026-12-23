@@ -150,7 +150,8 @@
                     <AppBarElementContainer><Button x:Name="ToolbarDuplicateButton" Content="Duplicate" Click="DuplicateVideoClip_Click" IsEnabled="False" /></AppBarElementContainer>
                     <AppBarElementContainer><Button x:Name="ToolbarRippleDeleteButton" Content="Ripple delete" Click="RippleDeleteClip_Click" IsEnabled="False" /></AppBarElementContainer>
                     <AppBarElementContainer>
-                        <Button x:Name="CreateCompoundButton" Content="Compound track" Click="CreateCompound_Click" IsEnabled="False" />
+                        <Button x:Name="CreateCompoundButton" Content="Compound track" Click="CreateCompound_Click" IsEnabled="False"
+                                ToolTipService.ToolTip="Check adjacent track headers to group them, or select a clip to group its track." />
                     </AppBarElementContainer>
                     <AppBarElementContainer>
                         <Button x:Name="OpenCompoundButton" Content="Open compound" Click="OpenCompound_Click" IsEnabled="False" Visibility="Collapsed" />

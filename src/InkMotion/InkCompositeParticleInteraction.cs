@@ -37,7 +37,7 @@ internal static class InkCompositeParticleInteraction
     }
 
     public static Vector2 Simulate(InkCompositeParticleSettings settings, Vector2 position, Vector2 velocity,
-        double age, IReadOnlyList<Obstacle> obstacles)
+        double age, IReadOnlyList<Obstacle> obstacles, IReadOnlyList<Vector2[]>? hulls = null)
     {
         int steps = (int)Math.Floor(age / Step);
         for (int step = 0; step <= steps; step++)
@@ -56,8 +56,14 @@ internal static class InkCompositeParticleInteraction
             if (acceleration.LengthSquared() > 400) acceleration = Vector2.Normalize(acceleration) * 20;
             velocity += acceleration * dt;
             if (settings.CollideWithObjects)
-                MoveWithCollisions(ref position, ref velocity, dt, (float)settings.Size / 2,
-                    (float)settings.Restitution, obstacles);
+            {
+                if (settings.CollisionMode == InkCompositeParticleCollisionMode.ProjectedConvexHull)
+                    InkCompositeParticleHulls.Move(ref position, ref velocity, dt, (float)settings.Size / 2,
+                        (float)settings.Restitution, hulls ?? []);
+                else
+                    MoveWithCollisions(ref position, ref velocity, dt, (float)settings.Size / 2,
+                        (float)settings.Restitution, obstacles);
+            }
             else
                 position += velocity * dt;
         }

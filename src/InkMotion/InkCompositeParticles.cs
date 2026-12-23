@@ -1,5 +1,11 @@
 namespace InkMotion;
 
+public enum InkCompositeParticleCollisionMode
+{
+    CircularBounds,
+    ProjectedConvexHull,
+}
+
 public sealed class InkCompositeParticleSettings
 {
     public double EmitterX { get; set; } = 0.5;
@@ -16,6 +22,7 @@ public sealed class InkCompositeParticleSettings
     public string? InteractionSceneId { get; set; }
     public double InteractionForce { get; set; }
     public bool CollideWithObjects { get; set; }
+    public InkCompositeParticleCollisionMode CollisionMode { get; set; }
     public double Restitution { get; set; } = 0.7;
 
     public InkCompositeParticleSettings Clone() => (InkCompositeParticleSettings)MemberwiseClone();
@@ -33,6 +40,7 @@ public static class InkCompositeParticles
         InRange(settings.Size, 0.002, 0.2) && settings.Seed is >= 0 and <= 10000 &&
         (settings.InteractionSceneId is null || !string.IsNullOrWhiteSpace(settings.InteractionSceneId) && settings.InteractionSceneId.Length <= 64) &&
         InRange(settings.InteractionForce, -2, 2) && InRange(settings.Restitution, 0, 1) &&
+        Enum.IsDefined(settings.CollisionMode) &&
         (settings.Colour >> 24) == 255;
 
     private static bool InRange(double value, double minimum, double maximum) =>

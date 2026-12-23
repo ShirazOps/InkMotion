@@ -21,7 +21,7 @@ public sealed partial class InkCompositeGraphWindow
         AddSlider("Size (% of height)", 0.2, 20, 0.2, particles.Size * 100, value => particles.Size = value / 100);
         AddSlider("Random seed", 0, 10000, 1, particles.Seed, value => particles.Seed = (int)Math.Round(value));
         AddOpaqueColourPicker("Particle colour", particles.Colour, value => particles.Colour = value, "Particle colour changed.");
-        Hint("Optionally interact in 2D with the projected bounding circles of visible objects in a 3D scene. Positive force attracts; negative force repels. This is not a 3D mesh collision.");
+        Hint("Interactions are 2D. Force acts on visible object centres; bounce uses circular bounds or projected convex hulls. Hulls fill gaps and concavities, ignore depth and occlusion, and use the rendered-time pose for the whole particle lifetime.");
         var scenes = new ComboBox { Header = "Interaction scene", HorizontalAlignment = HorizontalAlignment.Stretch };
         scenes.Items.Add(new ComboBoxItem { Content = "None", Tag = "" });
         foreach (InkCompositeNode scene in _graph!.Nodes.Where(candidate => candidate.Kind == InkCompositeNodeKind.Scene3D))
@@ -45,6 +45,19 @@ public sealed partial class InkCompositeGraphWindow
             Redraw();
         };
         _properties.Children.Add(collision);
+        var collisionMode = new ComboBox { Header = "Collision shape", HorizontalAlignment = HorizontalAlignment.Stretch };
+        collisionMode.Items.Add(new ComboBoxItem { Content = "Circular bounds (legacy)", Tag = InkCompositeParticleCollisionMode.CircularBounds });
+        collisionMode.Items.Add(new ComboBoxItem { Content = "Projected mesh convex hull", Tag = InkCompositeParticleCollisionMode.ProjectedConvexHull });
+        foreach (ComboBoxItem choice in collisionMode.Items)
+            if ((InkCompositeParticleCollisionMode)choice.Tag == particles.CollisionMode) collisionMode.SelectedItem = choice;
+        collisionMode.SelectionChanged += (_, _) =>
+        {
+            if (collisionMode.SelectedItem is not ComboBoxItem { Tag: InkCompositeParticleCollisionMode mode }) return;
+            particles.CollisionMode = mode;
+            Commit("Changed the particle collision shape.");
+            Redraw();
+        };
+        _properties.Children.Add(collisionMode);
         AddSlider("Bounce", 0, 1, 0.05, particles.Restitution, value => particles.Restitution = value);
     }
 }
