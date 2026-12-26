@@ -10,7 +10,7 @@ Text and subtitle clips can hold optional word runs (**Edit word timing and styl
 
 ## SubRip (`.srt`)
 
-Plain text with timings. Formatting tags are kept as literal text. Export writes plain text only and reports when word runs, font, colour, position or fades were not written.
+Choose **Plain text** to retain the original behaviour: import keeps tags literally and export omits word styling. Alternatively, choose **Interpret tags** on import or **Write tags** on export for nested `<b>`, `<i>` and `<u>` formatting. Tags are case-insensitive on import and must be properly nested and closed; other tags remain literal. Formatted export rejects literal recognised tags rather than reinterpreting them. Both modes reject blank cue lines on export because they end the cue. Font, colour, position, fades and word reveal timing cannot be preserved and are reported; SubRip tag support varies between players.
 
 ## WebVTT (`.vtt`) subset
 
