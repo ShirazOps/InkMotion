@@ -25,17 +25,18 @@ public static class SubtitleFormats
 {
     public static IReadOnlyList<string> ImportExtensions { get; } = new[] { ".srt", ".vtt", ".ass", ".ssa" };
 
-    public static SubtitleImportResult Import(string extension, string content, double frameRate) =>
+    public static SubtitleImportResult Import(string extension, string content, double frameRate, bool srtFormatting = false) =>
         NormaliseExtension(extension) switch
         {
-            ".srt" => new(SubtitleSrt.Import(content, frameRate), []),
+            ".srt" => new(SubtitleSrt.Import(content, frameRate, srtFormatting), []),
             ".vtt" => SubtitleWebVtt.Import(content, frameRate),
             ".ass" => SubtitleAss.Import(content, frameRate),
             ".ssa" => throw new InvalidDataException("SubStation Alpha (.ssa) files are not supported; convert them to ASS (v4.00+) first."),
             _ => throw new InvalidDataException($"Unsupported subtitle file type '{extension}'."),
         };
 
-    public static SubtitleExportResult Export(string extension, IEnumerable<TimelineTrackProject> tracks, double frameRate)
+    public static SubtitleExportResult Export(string extension, IEnumerable<TimelineTrackProject> tracks, double frameRate,
+        bool srtFormatting = false)
     {
         TimelineTrackProject[] trackArray = tracks.ToArray();
         switch (NormaliseExtension(extension))
@@ -44,9 +45,12 @@ public static class SubtitleFormats
                 var warnings = new SubtitleWarnings();
                 foreach ((_, TimelineClipProject clip) in SubtitleSrt.CollectCues(trackArray, frameRate))
                 {
-                    if (SubtitleRichText.HasRuns(clip))
+                    if (SubtitleRichText.HasRuns(clip) && (!srtFormatting ||
+                        clip.SubtitleRuns.Any(run => run.RevealSeconds is not null || run.Colour is not null)))
                     {
-                        warnings.Add("SubRip keeps plain text only, so word timing and styling were not written.");
+                        warnings.Add(srtFormatting
+                            ? "SubRip does not store word timing or per-word colour, so those were not written."
+                            : "SubRip keeps plain text only, so word timing and styling were not written.");
                     }
 
                     if (HasNonDefaultStyle(clip))
@@ -55,7 +59,7 @@ public static class SubtitleFormats
                     }
                 }
 
-                return new(SubtitleSrt.Export(trackArray, frameRate), warnings.ToArray());
+                return new(SubtitleSrt.Export(trackArray, frameRate, srtFormatting), warnings.ToArray());
             case ".vtt":
                 return SubtitleWebVtt.Export(trackArray, frameRate);
             case ".ass":

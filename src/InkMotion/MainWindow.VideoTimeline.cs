@@ -273,8 +273,11 @@ public sealed partial class MainWindow
 
         try
         {
+            bool? srtFormatting = file.FileType.Equals(".srt", StringComparison.OrdinalIgnoreCase)
+                ? await ChooseSubRipFormattingAsync(import: true) : false;
+            if (srtFormatting is null) return;
             SubtitleImportResult result =
-                SubtitleFormats.Import(file.FileType, await FileIO.ReadTextAsync(file), _frameRate);
+                SubtitleFormats.Import(file.FileType, await FileIO.ReadTextAsync(file), _frameRate, srtFormatting.Value);
             if (!CanApplyLanBackgroundEdit()) return;
             IReadOnlyList<TimelineTrackProject> imported = result.Tracks;
             BeginEdit();
@@ -297,6 +300,29 @@ public sealed partial class MainWindow
         {
             StatusText.Text = $"Could not import subtitles: {ex.Message}";
         }
+    }
+
+    private async Task<bool?> ChooseSubRipFormattingAsync(bool import)
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = "SubRip formatting",
+            Content = import
+                ? "Interpret nested <b>, <i> and <u> tags as formatting, or keep all tags as literal text?"
+                : "Write bold, italic and underline as SubRip tags, or export plain text as before?",
+            PrimaryButtonText = import ? "Interpret tags" : "Write tags",
+            SecondaryButtonText = "Plain text",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Secondary,
+        };
+        ContentDialogResult result = await dialog.ShowAsync();
+        return result switch
+        {
+            ContentDialogResult.Primary => true,
+            ContentDialogResult.Secondary => false,
+            _ => null,
+        };
     }
 
     private async Task ShowSubtitleWarningsAsync(string title, IReadOnlyList<string> warnings)
@@ -352,7 +378,10 @@ public sealed partial class MainWindow
 
         try
         {
-            SubtitleExportResult result = SubtitleFormats.Export(file.FileType, tracks, _frameRate);
+            bool? srtFormatting = file.FileType.Equals(".srt", StringComparison.OrdinalIgnoreCase)
+                ? await ChooseSubRipFormattingAsync(import: false) : false;
+            if (srtFormatting is null) return;
+            SubtitleExportResult result = SubtitleFormats.Export(file.FileType, tracks, _frameRate, srtFormatting.Value);
             await FileIO.WriteTextAsync(file, result.Content);
             StatusText.Text = result.Warnings.Count > 0
                 ? $"Exported subtitles to {file.Name}. {result.Warnings.Count} feature(s) could not be written exactly."

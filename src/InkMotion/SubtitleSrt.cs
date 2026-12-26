@@ -34,12 +34,52 @@ public static class SubtitleSrt
 
     private sealed record Cue(double StartSeconds, double EndSeconds, string Text);
 
-    public static IReadOnlyList<TimelineTrackProject> Import(string content, double frameRate)
+    public static IReadOnlyList<TimelineTrackProject> Import(string content, double frameRate, bool interpretFormatting = false)
     {
         ArgumentNullException.ThrowIfNull(content);
         ValidateFrameRate(frameRate);
-        return CreateTracks(Parse(content).Select(cue => new SubtitleCueText(cue.StartSeconds, cue.EndSeconds, cue.Text)),
+        return CreateTracks(Parse(content).Select(cue => interpretFormatting
+                ? ParseFormattedCue(cue)
+                : new SubtitleCueText(cue.StartSeconds, cue.EndSeconds, cue.Text)),
             frameRate);
+    }
+
+    private static SubtitleCueText ParseFormattedCue(Cue cue)
+    {
+        var builder = new SubtitleRunBuilder();
+        var tags = new Stack<char>();
+        int start = 0;
+        for (int index = 0; index < cue.Text.Length; index++)
+        {
+            if (cue.Text[index] != '<') continue;
+            int end = cue.Text.IndexOf('>', index + 1);
+            if (end < 0) continue;
+            string tag = cue.Text[(index + 1)..end].ToLowerInvariant();
+            bool closing = tag.StartsWith("/", StringComparison.Ordinal);
+            string name = closing ? tag[1..] : tag;
+            if (name is not ("b" or "i" or "u")) continue;
+            builder.Append(cue.Text[start..index], tags.Contains('b'), tags.Contains('i'), tags.Contains('u'), null, null);
+            char kind = name[0];
+            if (closing)
+            {
+                if (tags.Count == 0 || tags.Peek() != kind)
+                    throw new InvalidDataException("SubRip formatting tags must be properly nested and closed.");
+                tags.Pop();
+            }
+            else
+            {
+                tags.Push(kind);
+            }
+            index = end;
+            start = end + 1;
+        }
+        if (tags.Count != 0)
+            throw new InvalidDataException("SubRip formatting tags must be properly nested and closed.");
+        builder.Append(cue.Text[start..], false, false, false, null, null);
+        (string text, List<SubtitleRun> runs, _) = builder.Finish(new SubtitleCueStyle().Colour);
+        if (string.IsNullOrWhiteSpace(text))
+            throw new InvalidDataException("A subtitle cue has no text after formatting tags are removed.");
+        return new SubtitleCueText(cue.StartSeconds, cue.EndSeconds, text) { Runs = runs };
     }
 
     /// <summary>Places timed cues on subtitle tracks with the standard subtitle styling, adding tracks for overlaps.</summary>
@@ -97,20 +137,45 @@ public static class SubtitleSrt
         return tracks.OrderBy(track => track.Clips.Min(clip => clip.StartFrame)).ToArray();
     }
 
-    public static string Export(IEnumerable<TimelineTrackProject> tracks, double frameRate)
+    public static string Export(IEnumerable<TimelineTrackProject> tracks, double frameRate, bool includeFormatting = false)
     {
         var output = new StringBuilder();
         int number = 1;
         foreach ((double startSeconds, TimelineClipProject clip) in CollectCues(tracks, frameRate))
         {
             double endSeconds = startSeconds + clip.DurationSeconds;
+            string text = NormaliseLineEndings(clip.Text);
+            if (text.Split('\n').Any(string.IsNullOrWhiteSpace))
+                throw new InvalidDataException("A subtitle contains a blank line, which would end a SubRip cue.");
+            if (includeFormatting && Regex.IsMatch(text, @"</?[biu]>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                throw new InvalidDataException("A subtitle contains literal SubRip formatting tags; export as plain text instead.");
+            string body = includeFormatting ? FormatRuns(clip) : text;
             output.Append(number++).Append("\r\n")
                 .Append(FormatTime(startSeconds)).Append(" --> ").Append(FormatTime(endSeconds)).Append("\r\n")
-                .Append(NormaliseLineEndings(clip.Text).Replace("\n", "\r\n", StringComparison.Ordinal))
+                .Append(NormaliseLineEndings(body).Replace("\n", "\r\n", StringComparison.Ordinal))
                 .Append("\r\n\r\n");
         }
 
         return output.ToString();
+    }
+
+    private static string FormatRuns(TimelineClipProject clip)
+    {
+        if (!SubtitleRichText.IsValid(clip, TimelineTrackKind.Subtitle))
+            throw new InvalidDataException("A subtitle cue has invalid word timing or styling.");
+        if (!SubtitleRichText.HasRuns(clip)) return clip.Text;
+        var body = new StringBuilder();
+        foreach (SubtitleRun run in clip.SubtitleRuns)
+        {
+            if (run.Bold) body.Append("<b>");
+            if (run.Italic) body.Append("<i>");
+            if (run.Underline) body.Append("<u>");
+            body.Append(run.Text);
+            if (run.Underline) body.Append("</u>");
+            if (run.Italic) body.Append("</i>");
+            if (run.Bold) body.Append("</b>");
+        }
+        return body.ToString();
     }
 
     /// <summary>Returns subtitle-track clips in cue order (start, then track order, then clip order).</summary>
